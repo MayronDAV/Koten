@@ -30,7 +30,7 @@ namespace KTN::Math::BVH
             struct Config
             {
                 BuildQuality Quality         = BuildQuality::Medium;
-                SAHBuilder::Config SAHConfig = {};
+                SAHBuilder::Config SAHConfig{};
 
                 bool EnablePruning           = false;
                 float PruningAreaRatio       = 0.1f;
@@ -40,7 +40,7 @@ namespace KTN::Math::BVH
                 size_t GridDim               = 4;
             };
 
-            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config = {})
+            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config = Config{})
             {
                 KTN_PROFILE_FUNCTION();
 

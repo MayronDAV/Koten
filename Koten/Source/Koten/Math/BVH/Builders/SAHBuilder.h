@@ -20,7 +20,7 @@ namespace KTN::Math::BVH
         public:
             struct Config
             {
-                SplitHeuristic SAH;
+                SplitHeuristic SAH{};
 
                 /**
                 * @brief Nodes containing less than this amount of primitives will not be split.
