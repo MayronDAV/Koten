@@ -4,6 +4,7 @@
 
 // std
 #include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <memory>
 #include <limits>
@@ -91,7 +92,7 @@ namespace KTN
     _ALWAYS_INLINE_ OUT_T ReinterpretType(const IN_T p_In)
     {
         OUT_T out;
-        memcpy(&out, &p_In, sizeof(out));
+        std::memcpy(&out, &p_In, sizeof(out));
         return out;
     }
 
