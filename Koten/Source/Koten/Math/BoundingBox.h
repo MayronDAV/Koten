@@ -21,15 +21,15 @@ namespace KTN::Math
             BoundingBox(const glm::mat4& p_Transform);
             ~BoundingBox() = default;
 
-            _FORCE_INLINE_ bool Contains(const BoundingBox& p_Box) const;
+            bool Contains(const BoundingBox& p_Box) const;
 
-            _FORCE_INLINE_ bool IsInside(const BoundingBox& p_Box) const;
-            _FORCE_INLINE_ bool IsInside(const glm::vec3& p_Point) const;
+            bool IsInside(const BoundingBox& p_Box) const;
+            bool IsInside(const glm::vec3& p_Point) const;
 
-            _FORCE_INLINE_ void Merge(const BoundingBox& p_Other);
-            _FORCE_INLINE_ void Merge(const BoundingSphere& p_Sphere);
-            _FORCE_INLINE_ void Merge(const glm::vec3& p_Point);
-            _FORCE_INLINE_ void Merge(const glm::vec3* p_Points, uint32_t p_Count);
+            void Merge(const BoundingBox& p_Other);
+            void Merge(const BoundingSphere& p_Sphere);
+            void Merge(const glm::vec3& p_Point);
+            void Merge(const glm::vec3* p_Points, uint32_t p_Count);
 
             template<typename... Args>
             [[nodiscard]] _FORCE_INLINE_ BoundingBox Merged(Args&&... p_Args)
@@ -39,8 +39,8 @@ namespace KTN::Math
                 return box;
             }
 
-            _FORCE_INLINE_  void Transform(const glm::mat4& p_Transform);
-            [[nodiscard]] _FORCE_INLINE_ BoundingBox Transformed(const glm::mat4& p_Transform) const;
+            void Transform(const glm::mat4& p_Transform);
+            [[nodiscard]] BoundingBox Transformed(const glm::mat4& p_Transform) const;
 
             _ALWAYS_INLINE_ void SetMin(const glm::vec3& p_Min)                      { m_Min = p_Min;                }
             _ALWAYS_INLINE_ void SetMax(const glm::vec3& p_Max)                      { m_Max = p_Max;                }
@@ -58,7 +58,7 @@ namespace KTN::Math
             }
             _ALWAYS_INLINE_ float GetSurfaceArea() const { return 2.0f * GetHalfArea(); }
 
-            _FORCE_INLINE_  void ExtendToCube();
+            void ExtendToCube();
 
             _ALWAYS_INLINE_ bool IsCube() const { return m_Min.z != 0.0f || m_Max.z != 0.0f; }
 
@@ -67,7 +67,7 @@ namespace KTN::Math
                 return m_Min.x <= m_Max.x && m_Min.y <= m_Max.y && m_Min.z <= m_Max.z;
             }
 
-            _ALWAYS_INLINE_ BoundingBox& operator=(const BoundingBox& p_Other);
+            BoundingBox& operator=(const BoundingBox& p_Other);
             _ALWAYS_INLINE_ bool operator==(const BoundingBox& p_Other) const { return p_Other.m_Min == m_Min && p_Other.m_Max == m_Max; }
             _ALWAYS_INLINE_ bool operator!=(const BoundingBox& p_Other) const { return !(*this == p_Other); }
 

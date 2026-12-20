@@ -93,9 +93,9 @@ namespace KTN::Math::BVH
             };
 
         private:
-            _ALWAYS_INLINE_ std::vector<Tree> BuildTreelets();
-            _ALWAYS_INLINE_ std::vector<Tree> PruneTreelets(std::vector<Tree>&& p_Treelets);
-            _ALWAYS_INLINE_ Tree BuildTopTree(std::vector<Tree>& p_Treelets);
+            std::vector<Tree> BuildTreelets();
+            std::vector<Tree> PruneTreelets(std::vector<Tree>&& p_Treelets);
+            Tree BuildTopTree(std::vector<Tree>& p_Treelets);
 
         private:
             std::span<const BoundingBox> m_Boxes;

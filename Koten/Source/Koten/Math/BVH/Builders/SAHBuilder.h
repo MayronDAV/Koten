@@ -64,7 +64,7 @@ namespace KTN::Math::BVH
 
             Tree Build();
 
-            _ALWAYS_INLINE_ BoundingBox ComputeBBox(size_t p_Begin, size_t p_End) const;
+            BoundingBox ComputeBBox(size_t p_Begin, size_t p_End) const;
 
         protected:
             std::span<const BoundingBox> m_Boxes;
