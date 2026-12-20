@@ -45,8 +45,9 @@ namespace KTN::Math
             Intersection Intersects(const BoundingSphere& p_Sphere) const;
             Intersection Intersects(const BoundingBox& p_Box) const;
 
-            const Plane& GetPlane(FrustumPlane p_Plane) const { return m_Planes[(int)p_Plane]; }
-            const Plane& GetPlane(uint32_t p_Index) const { return m_Planes[p_Index]; }
+            _ALWAYS_INLINE_ const Plane&                GetPlane(FrustumPlane p_Plane) const { return m_Planes[(int)p_Plane]; }
+            _ALWAYS_INLINE_ const Plane&                GetPlane(uint32_t p_Index)     const { return m_Planes[p_Index];      }
+            _ALWAYS_INLINE_ const std::array<Plane, 6>& GetPlanes()                    const { return m_Planes;               }
 
         private:
             std::array<Plane, 6> m_Planes;

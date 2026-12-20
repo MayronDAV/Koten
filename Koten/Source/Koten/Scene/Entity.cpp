@@ -64,11 +64,17 @@ namespace KTN
 
     bool Entity::IsEnabled() const
     {
+        if (!m_Scene->m_Registry.any_of<RuntimeComponent>(m_Handle))
+            return false;
+
         return m_Scene->m_Registry.get<RuntimeComponent>(m_Handle).Enabled;
     }
 
     bool Entity::IsActive() const
     {
+        if (!m_Scene->m_Registry.any_of<RuntimeComponent>(m_Handle))
+            return false;
+
         return m_Scene->m_Registry.get<RuntimeComponent>(m_Handle).Active;
     }
 
@@ -96,17 +102,23 @@ namespace KTN
         if (!m_Scene || m_Handle == entt::null)
             return;
 
-        if (!m_Scene->GetRegistry().valid(m_Handle))
+        auto& registry = m_Scene->GetRegistry();
+        if (!registry.valid(m_Handle))
             return;
 
-        auto rbody2DComponent = TryGetComponent<Rigidbody2DComponent>();
-        if (rbody2DComponent)
+        if (registry.any_of<PhysicsBody2DTypes>(m_Handle))
         {
-            if (rbody2DComponent->Body != B2BodyID{})
-            {
-                if (m_Scene->m_SystemManager->HasSystem<B2Physics>())
-                    m_Scene->m_SystemManager->GetSystem<B2Physics>()->DestroyBody(rbody2DComponent->Body);
-            }
+            B2BodyID bodyId = {};
+
+            if (auto value = TryGetComponent<StaticBody2DComponent>())
+                bodyId = value->Body;
+            else if (auto value = TryGetComponent<Rigidbody2DComponent>())
+                bodyId = value->Body;
+            else if (auto value = TryGetComponent<CharacterBody2DComponent>())
+                bodyId = value->Body;
+
+            if (bodyId != B2BodyID{} && m_Scene->m_SystemManager->HasSystem<B2Physics>())
+                m_Scene->m_SystemManager->GetSystem<B2Physics>()->DestroyBody(bodyId);
         }
 
         auto hierarchyComponent = TryGetComponent<HierarchyComponent>();
@@ -123,7 +135,7 @@ namespace KTN
             }
         }
 
-        m_Scene->GetRegistry().destroy(m_Handle);
+        registry.destroy(m_Handle);
         m_Scene = nullptr;
         m_Handle = entt::null;
     }

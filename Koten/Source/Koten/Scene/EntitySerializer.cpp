@@ -19,6 +19,9 @@ namespace KTN
     {
         #pragma region YAML
 
+        #define WriteToBuffer(data, size) \
+            p_Buffer->Write(data, size);
+
         template<typename Component>
         void ComponentSerializeIfExist(YAML::Emitter& p_Out, entt::registry& p_Registry, Entity p_Entity) {}
 
@@ -51,10 +54,11 @@ namespace KTN
             BufferReader* Buffer;
         };
 
-        #define    KTN_STREAM(dest, size)                                                     \
+        #define    KTN_STREAM(dest, size)                                                \
             if (p_In.InStream) p_In.InStream->read(reinterpret_cast<char*>(dest), size); \
-            else if (p_In.Buffer) p_In.Buffer->ReadBytes(dest, size);                     \
+            else if (p_In.Buffer) p_In.Buffer->ReadBytes(dest, size);                    \
             if (p_Buffer) p_Buffer->Write(dest, size);
+
 
         void WriteString(Buffer* p_Buffer, const std::string& p_String)
         {
@@ -1077,10 +1081,14 @@ namespace KTN
                         WRITE_SCRIPT_FIELD(Vector2, glm::vec2);
                         WRITE_SCRIPT_FIELD(Vector3, glm::vec3);
                         WRITE_SCRIPT_FIELD(Vector4, glm::vec4);
-                        WRITE_SCRIPT_FIELD(String, std::string);
-                        WRITE_SCRIPT_FIELD(Path, std::string);
                         WRITE_SCRIPT_FIELD(Scene, uint64_t);
                         WRITE_SCRIPT_FIELD(Object, ObjectHandle);
+                        case ScriptFieldType::String:
+                        case ScriptFieldType::Path:
+                        {
+                            Utils::WriteString(p_Out, scriptField.GetValue<std::string>());
+                            break;
+                        }
                     }
                 }
             }
@@ -1238,8 +1246,8 @@ namespace KTN
             if (!data) return;
 
             auto& comp = p_Entity.AddOrReplaceComponent<RuntimeComponent>();
-            comp.Enabled = data["Enabled"].as<bool>();
-            comp.Active = data["Active"].as<bool>();
+            comp.Enabled          = data["Enabled"].as<bool>();
+            comp.Active           = data["Active"].as<bool>();
         }
 
         template<>
@@ -1275,14 +1283,14 @@ namespace KTN
             KTN_PROFILE_FUNCTION();
 
             auto transformComp = p_Data["TransformComponent"];
-            if (transformComp)
-            {
-                auto translation = transformComp["Translation"].as<glm::vec3>();
-                auto scale = transformComp["Scale"].as<glm::vec3>();
-                auto rotation = transformComp["Rotation"].as<glm::vec3>();
+            if (!transformComp)
+                return;
 
-                p_Entity.AddOrReplaceComponent<TransformComponent>(translation, scale, rotation);
-            }
+            auto translation = transformComp["Translation"].as<glm::vec3>();
+            auto scale       = transformComp["Scale"].as<glm::vec3>();
+            auto rotation    = transformComp["Rotation"].as<glm::vec3>();
+
+            p_Entity.AddOrReplaceComponent<TransformComponent>(translation, scale, rotation);
         }
 
         template<>
@@ -1291,32 +1299,32 @@ namespace KTN
             KTN_PROFILE_FUNCTION();
 
             auto cameraComp = p_Data["CameraComponent"];
-            if (cameraComp)
-            {
-                auto& comp              = p_Entity.AddOrReplaceComponent<CameraComponent>();
+            if (!cameraComp)
+                return;
 
-                comp.RenderTarget       = cameraComp["RenderTarget"].as<AssetHandle>();
-                comp.ClearColor         = cameraComp["ClearColor"].as<glm::vec4>();
-                auto width              = cameraComp["Width"].as<uint32_t>();
-                auto height             = cameraComp["Height"].as<uint32_t>();
-                auto isOrthographic     = cameraComp["IsOrthographic"].as<bool>();
-                auto isAspectRatioFixed = cameraComp["IsAspectRatioFixed"].as<bool>();
-                auto fov                = cameraComp["FOV"].as<float>();
-                auto farz               = cameraComp["Far"].as<float>();
-                auto nearz              = cameraComp["Near"].as<float>();
-                auto scale              = cameraComp["Scale"].as<float>();
-                auto zoom               = cameraComp["Zoom"].as<float>();
+            auto& comp              = p_Entity.AddOrReplaceComponent<CameraComponent>();
+            comp.RenderTarget       = cameraComp["RenderTarget"].as<AssetHandle>();
+            comp.ClearColor         = cameraComp["ClearColor"].as<glm::vec4>();
 
-                comp.Camera.SetViewportSize(width, height);
-                comp.Camera.SetIsOrthographic(isOrthographic);
-                comp.Camera.SetFixAspectRatio(isAspectRatioFixed);
-                comp.Camera.SetFOV(fov);
-                comp.Camera.SetFar(farz);
-                comp.Camera.SetNear(nearz);
-                comp.Camera.SetScale(scale);
-                comp.Camera.SetZoom(zoom);
-                comp.Camera.OnUpdate();
-            }
+            auto width              = cameraComp["Width"].as<uint32_t>();
+            auto height             = cameraComp["Height"].as<uint32_t>();
+            auto isOrthographic     = cameraComp["IsOrthographic"].as<bool>();
+            auto isAspectRatioFixed = cameraComp["IsAspectRatioFixed"].as<bool>();
+            auto fov                = cameraComp["FOV"].as<float>();
+            auto farz               = cameraComp["Far"].as<float>();
+            auto nearz              = cameraComp["Near"].as<float>();
+            auto scale              = cameraComp["Scale"].as<float>();
+            auto zoom               = cameraComp["Zoom"].as<float>();
+
+            comp.Camera.SetViewportSize(width, height);
+            comp.Camera.SetIsOrthographic(isOrthographic);
+            comp.Camera.SetFixAspectRatio(isAspectRatioFixed);
+            comp.Camera.SetFOV(fov);
+            comp.Camera.SetFar(farz);
+            comp.Camera.SetNear(nearz);
+            comp.Camera.SetScale(scale);
+            comp.Camera.SetZoom(zoom);
+            comp.Camera.OnUpdate();
         }
 
         template<>
@@ -1325,21 +1333,21 @@ namespace KTN
             KTN_PROFILE_FUNCTION();
 
             auto spriteComp    = p_Data["SpriteComponent"];
-            if (spriteComp)
-            {
-                auto& comp     = p_Entity.AddOrReplaceComponent<SpriteComponent>(false);
-                comp.Type      = (RenderType2D)spriteComp["Type"].as<int>();
-                comp.Material  = spriteComp["Material"].as<AssetHandle>();
-                if (!comp.Material)
-                    comp.Material = Material::GetDefault();
+            if (!spriteComp)
+                return;
 
-                comp.Thickness = spriteComp["Thickness"].as<float>();
-                comp.Fade      = spriteComp["Fade"].as<float>();
-                comp.Size      = spriteComp["Size"].as<glm::vec2>();
-                comp.BySize    = spriteComp["BySize"].as<bool>();
-                comp.Offset    = spriteComp["Offset"].as<glm::vec2>();
-                comp.Scale     = spriteComp["Scale"].as<glm::vec2>();
-            }
+            auto& comp     = p_Entity.AddOrReplaceComponent<SpriteComponent>(false);
+            comp.Type      = (RenderType2D)spriteComp["Type"].as<int>();
+            comp.Material  = spriteComp["Material"].as<AssetHandle>();
+            if (!comp.Material)
+                comp.Material = Material::GetDefault();
+
+            comp.Thickness = spriteComp["Thickness"].as<float>();
+            comp.Fade      = spriteComp["Fade"].as<float>();
+            comp.Size      = spriteComp["Size"].as<glm::vec2>();
+            comp.BySize    = spriteComp["BySize"].as<bool>();
+            comp.Offset    = spriteComp["Offset"].as<glm::vec2>();
+            comp.Scale     = spriteComp["Scale"].as<glm::vec2>();
         }
 
         template<>
@@ -1655,7 +1663,7 @@ namespace KTN
             if (p_Entity)
             {
                 auto& comp = p_Entity.GetComponent<TagComponent>();
-                comp.Tag = tag;
+                comp.Tag   = tag;
             }
         }
 
@@ -1934,7 +1942,7 @@ namespace KTN
                 {                                                            \
                     Type data;                                               \
                     KTN_STREAM(&data, sizeof(Type));                         \
-                    if (p_Entity) fieldInstance.SetValue(data);              \
+                    if (p_Entity && hasField) fieldInstance.SetValue(data);  \
                     break;                                                   \
                 }
 
@@ -1963,15 +1971,16 @@ namespace KTN
                     ScriptFieldType type;
                     KTN_STREAM(&type, sizeof(type));
 
-                    auto fieldInstance = p_Entity ? scriptFields[name] : ScriptFieldInstance{};
-                    if (p_Entity)
+                    auto fieldIt = fields.find(name);
+                    bool hasField = fieldIt != fields.end();
+                    auto fieldInstance = p_Entity && hasField ? scriptFields[name] : ScriptFieldInstance{};
+                    if (p_Entity && hasField)
                     {
-                        if (fields.find(name) == fields.end())
-                        {
-                            KTN_CORE_WARN("Script field '{}' not found in class '{}'. Skipping...", name, comp.FullClassName);
-                            continue;
-                        }
-                        fieldInstance.Field = fields.at(name);
+                        fieldInstance.Field = fieldIt->second;
+                    }
+                    else if (p_Entity)
+                    {
+                        KTN_CORE_WARN("Script field '{}' not found in class '{}'. Skipping...", name, comp.FullClassName);
                     }
 
                     switch (type)
@@ -1979,7 +1988,7 @@ namespace KTN
                         READ_SCRIPT_FIELD(Float, float);
                         READ_SCRIPT_FIELD(Double, double);
                         READ_SCRIPT_FIELD(Bool, bool);
-                        READ_SCRIPT_FIELD(Char, char);
+                        READ_SCRIPT_FIELD(Char, char16_t);
                         READ_SCRIPT_FIELD(Byte, int8_t);
                         READ_SCRIPT_FIELD(Short, int16_t);
                         READ_SCRIPT_FIELD(Int, int32_t);
@@ -1991,14 +2000,19 @@ namespace KTN
                         READ_SCRIPT_FIELD(Vector2, glm::vec2);
                         READ_SCRIPT_FIELD(Vector3, glm::vec3);
                         READ_SCRIPT_FIELD(Vector4, glm::vec4);
-                        READ_SCRIPT_FIELD(String, std::string);
-                        READ_SCRIPT_FIELD(Path, std::string);
                         READ_SCRIPT_FIELD(Scene, uint64_t);
                         READ_SCRIPT_FIELD(Object, ObjectHandle);
-
+                        case ScriptFieldType::String:
+                        case ScriptFieldType::Path:
+                        {
+                            std::string data = ReadString(p_In);
+                            WriteString(p_Buffer, data);
+                            if (p_Entity && hasField) fieldInstance.SetValue(data);
+                            break;
+                        }
                     }
 
-                    if (p_Entity)
+                    if (p_Entity && hasField)
                         scriptFields[name] = fieldInstance;
                 }
 

@@ -1,4 +1,5 @@
-﻿using System;
+﻿using KTN.Graphics;
+using System;
 
 namespace KTN
 {
@@ -23,6 +24,11 @@ namespace KTN
         }
 
         public GameObject GameObject { get; internal set; }
+
+        public bool IsValid()
+        {
+            return !(ID == 0 || SceneHandle == 0) && GameObject != null;
+        }
 
         public bool HasComponent<T>() where T : Component, new()
         {

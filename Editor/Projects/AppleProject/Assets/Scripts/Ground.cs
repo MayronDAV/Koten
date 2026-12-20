@@ -6,11 +6,14 @@ namespace Apple
 {	
 	public class Ground : ScriptBehavior
 	{
-		void OnCollisionEnter(ulong p_Entity)
+		void OnCollisionEnter(ulong p_ID, bool p_IsWorldBody)
 		{
-			Console.WriteLine($"Ground.OnCollisionEnter: {p_Entity}");
+			if (p_IsWorldBody)
+				return;
 
-			var gameObject = FindWithUUID(p_Entity);
+			Console.WriteLine($"Ground.OnCollisionEnter: {p_ID}");
+
+			var gameObject = FindWithUUID(p_ID);
 			if (gameObject == null || !gameObject.IsValid())
 			{
 				Console.WriteLine("Failed to find game object!");

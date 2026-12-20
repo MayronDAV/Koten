@@ -1,4 +1,5 @@
 using KTN;
+using KTN.Graphics;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -57,15 +58,35 @@ namespace TW
                 return;
             }
 
-            Instantiate(Player, new Vector3(5.0f, -8.0f, 0.0f), Vector3.One, Vector3.Zero);
+            Instantiate(Player, new Vector3(-3.0f, -3.0f, 0.01f), Vector3.One, Vector3.Zero);
 
             if (Draw100)
             {
-                for (int x = 0; x < 11; x++)
+                var list = this.CreateRenderList();
+                
+                bool change = true;
+                int max     = 101;
+                for (int y = 0; y < max; ++y)
                 {
-                    for (int y = 0; y < 11; y++)
+                    // top and bottom border
+                    if (y == 0 || y == (max - 1))
                     {
-                        Instantiate(Ground, new Vector3(x, y, 0.0f), Vector3.One, Vector3.Zero);
+                        /*var body =*/ this.CreateStaticBox(
+                            new Vector2(max / 2.0f, y), // Position
+                            new Vector2((max + 1), 1.0f),     // Scale
+                            0.0f,                             // Rotation
+                            false                             // IsTrigger
+                        );
+                    }
+
+                    for (int x = 0; x < max; ++x) 
+                    {
+                        //Instantiate(Ground, new Vector3(x, y, 0.0f), Vector3.One, Vector3.Zero);
+                        if (!list.SubmitPrefab(Ground, new Vector3(change ? x : x + 1.0f, y, 0.0f), Vector3.One, Vector3.Zero))
+                        {
+                            Console.WriteLine($"Failed to submit prefab 'Ground' on x: {x}, y: {y}");
+                        }
+                        change = !change;
                     }
                 }
                 return;
@@ -104,14 +125,23 @@ namespace TW
                 }
             }
 
+
+            RenderList groundList = null;
             foreach (List<MapRect> rectList in rects.Values)
             {
                 if (rectList[0].Type != '.')
                     continue;
 
+                if (groundList == null)
+                    groundList = this.CreateRenderList();   
+
                 foreach (MapRect rect in rectList)
                 {
                     Instantiate(Ground, rect.Position, rect.Scale, Vector3.Zero);
+                    // if (!groundList.SubmitPrefab(Ground, rect.Position, rect.Scale, Vector3.Zero))
+                    // {
+                    //     Console.WriteLine($"Failed to submit prefab 'Ground' on x: {rect.Position.X}, y: {rect.Position.Y}");
+                    // }
                 }
             }
         }

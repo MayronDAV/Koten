@@ -30,11 +30,82 @@ namespace KTN
         public byte UsePhysics2D;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    internal struct RenderListHandle
+    {
+        ulong SceneHandle;
+        uint ID;
+
+        public RenderListHandle(ulong p_SceneHandle, uint p_ID)
+        {
+            SceneHandle = p_SceneHandle;
+            ID          = p_ID;
+        }
+    }
 
     public static class InternalCalls
     {
         [MethodImplAttribute(MethodImplOptions.InternalCall)]
         internal extern static object GetScriptInstance(ulong p_UUID);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static ulong B2_CreateStaticBox(ulong p_SceneHandle, ref Vector2 p_Position, ref Vector2 p_Size, float p_RotationRadians, bool p_IsTrigger);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static ulong B2_CreateStaticCircle(ulong p_SceneHandle, ref Vector2 p_Position, float p_Radius, bool p_IsTrigger);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static ulong B2_CreateRigidbodyBox(ulong p_SceneHandle, ref Vector2 p_Position, ref Vector2 p_Size, float p_RotationRadians, float p_Mass, float p_GravityScale, bool p_FixedRotation, bool p_IsTrigger);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static ulong B2_CreateRigidbodyCircle(ulong p_SceneHandle, ref Vector2 p_Position, float p_Radius, float p_Mass, float p_GravityScale, bool p_FixedRotation, bool p_IsTrigger);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_GetWorldBodyPosition(ulong p_SceneHandle, ulong p_ID, out Vector2 p_Position);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_SetWorldBodyPosition(ulong p_SceneHandle, ulong p_ID, ref Vector2 p_Position);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_GetWorldBodyRotation(ulong p_SceneHandle, ulong p_ID, out float p_Rotation);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_SetWorldBodyRotation(ulong p_SceneHandle, ulong p_ID, float p_Rotation);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_GetWorldBodyLinearVelocity(ulong p_SceneHandle, ulong p_ID, out Vector2 p_Velocity);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_SetWorldBodyLinearVelocity(ulong p_SceneHandle, ulong p_ID, ref Vector2 p_Velocity);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_GetWorldBodyShapeSize(ulong p_SceneHandle, ulong p_ID, out Vector2 p_Size);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_SetWorldBodyBoxSize(ulong p_SceneHandle, ulong p_ID, ref Vector2 p_Size);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_SetWorldBodyCircleRadius(ulong p_SceneHandle, ulong p_ID, float p_Radius);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool B2_DestroyWorldBody(ulong p_SceneHandle, ulong p_ID);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool Renderer_SubmitObjectWithWorldBody(RenderListHandle p_RenderList, ObjectHandle p_Handle, ref Vector3 p_Position, ref Vector3 p_Scale, ref Vector3 p_Rotation, ulong p_WorldBodyID);
+
+        #region Renderer
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static uint Renderer_CreateRenderList(ulong p_SceneHandle);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool Renderer_DestroyList(RenderListHandle p_RenderList);
+
+        [MethodImplAttribute(MethodImplOptions.InternalCall)]
+        internal extern static bool Renderer_SubmitObject(RenderListHandle p_RenderList, ObjectHandle p_Handle, ref Vector3 p_Position, ref Vector3 p_Scale, ref Vector3 p_Rotation);
+
+
+        #endregion
 
         #region FileSystem
 
@@ -519,4 +590,5 @@ namespace KTN
 
         #endregion
     }
+
 } // namespace KTN

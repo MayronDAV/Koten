@@ -64,7 +64,6 @@ namespace KTN
         inline constexpr uint16_t MAX_INSTANCES        = 5000;
         inline constexpr uint8_t  MAX_TEXTURE_SLOTS    = 32;
         inline constexpr float    MATH_EPSILON         = 1e-6f;
-        inline constexpr uint16_t RENDER_BVH_THRESHOLD = 100;
 
         using ViewportID                             = std::string;
 
@@ -365,6 +364,14 @@ namespace KTN
         Outside,
         Intersecting,
         Inside
+    };
+
+    enum class Body2DType : uint8_t
+    {
+        None = 0,
+        Rigidbody,
+        Character,
+        Static
     };
 
     #pragma endregion

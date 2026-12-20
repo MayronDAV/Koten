@@ -1,5 +1,6 @@
 #pragma once
 #include "Koten/Core/Base.h"
+#include "Koten/Core/Definitions.h"
 #include "Koten/Math/Transform.h"
 #include "Koten/Graphics/Texture.h"
 #include "Koten/Graphics/Camera.h"
@@ -50,7 +51,7 @@ namespace KTN
     struct RuntimeComponent
     {
         bool Enabled = true;
-        bool Active = true;
+        bool Active  = true;
 
         RuntimeComponent() = default;
         RuntimeComponent(const RuntimeComponent&) = default;
@@ -229,8 +230,7 @@ namespace KTN
 
     struct PhysicsBody2D
     {
-        enum class Type { None = 0, Rigidbody, Character, Static };
-        virtual Type GetType() const { return Type::None; }
+        virtual Body2DType GetType() const { return Body2DType::None; }
 
         AssetHandle PhysicsMaterial2D = 0;
 
@@ -246,8 +246,8 @@ namespace KTN
     };
 
     #define PHYSICS_BODY_TYPE(type_enum) \
-        static constexpr Type GetStaticType() { return Type::type_enum; } \
-        Type GetType() const override { return GetStaticType(); }
+        static constexpr Body2DType GetStaticType() { return Body2DType::type_enum; } \
+        Body2DType GetType() const override { return GetStaticType(); }
 
     struct Rigidbody2DComponent : public PhysicsBody2D
     {

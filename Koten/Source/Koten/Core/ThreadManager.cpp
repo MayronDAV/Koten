@@ -6,6 +6,13 @@
 
 namespace KTN
 {
+    struct ThreadContext
+    {
+        uint32_t ThreadIndex = UINT32_MAX;
+    };
+    static thread_local ThreadContext s_Context = {};
+
+
     ThreadManager& ThreadManager::Get()
     {
         KTN_PROFILE_FUNCTION();
@@ -216,8 +223,15 @@ namespace KTN
     #endif
     }
 
+    uint32_t ThreadManager::GetCurrentThreadIndex()
+    {
+        return s_Context.ThreadIndex;
+    }
+
     void ThreadManager::WorkerLoop(uint32_t p_ThreadIndex)
     {
+        s_Context.ThreadIndex = p_ThreadIndex;
+
         while (true)
         {
             std::function<void()> job;

@@ -10,11 +10,14 @@ namespace TW
         {
         }
 
-        void OnTriggerEnter(ulong p_EntityID)
+        void OnTriggerEnter(ulong p_ID, bool p_IsWorldBody)
         {
-            // Console.WriteLine($"Door Triggered by Entity ID: {p_EntityID}");
+            Console.WriteLine($"Door Triggered by {p_IsWorldBody ? "WorldBody" : "Entity"} ID: {p_ID}");
 
-            var gameObject = FindWithUUID(p_EntityID);
+            if (p_IsWorldBody)
+                return;
+
+            var gameObject = FindWithUUID(p_ID);
             if (gameObject == null || !gameObject.IsValid())
             {
                 Console.WriteLine("Failed to find game object!");
@@ -26,7 +29,7 @@ namespace TW
 
             if (tag == "Player")
             {
-                Console.WriteLine($"Door Triggered by Player: {p_EntityID}");
+                Console.WriteLine($"Door Triggered by Player: {p_ID}");
             }
         }
 

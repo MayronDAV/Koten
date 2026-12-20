@@ -68,9 +68,8 @@ namespace KTN::Math
             m_Max = p_Other.m_Max;
             return;
         }
-
-        m_Min = glm::min(m_Min, p_Other.m_Min);
-        m_Max = glm::max(m_Max, p_Other.m_Max);
+        m_Min     = glm::min(m_Min, p_Other.m_Min);
+        m_Max     = glm::max(m_Max, p_Other.m_Max);
     }
 
     void BoundingBox::Merge(const BoundingSphere& p_Sphere)
@@ -93,16 +92,16 @@ namespace KTN::Math
             return;
         }
 
-        m_Min = glm::min(m_Min, min);
-        m_Max = glm::max(m_Max, max);
+        m_Min     = glm::min(m_Min, min);
+        m_Max     = glm::max(m_Max, max);
     }
 
     void BoundingBox::Merge(const glm::vec3& p_Point)
     {
         KTN_PROFILE_FUNCTION();
 
-        m_Min = glm::min(m_Min, p_Point);
-        m_Max = glm::max(m_Max, p_Point);
+        m_Min      = glm::min(m_Min, p_Point);
+        m_Max      = glm::max(m_Max, p_Point);
     }
 
     void BoundingBox::Merge(const glm::vec3* p_Points, uint32_t p_Count)
@@ -130,7 +129,7 @@ namespace KTN::Math
         }
 
         glm::vec3 center       = GetCenter();
-        glm::vec3 extents      = GetExtents();
+        glm::vec3 extents      = GetSize();
 
         glm::mat3 rotationScale(p_Transform);
         glm::vec3 worldCenter  = p_Transform * glm::vec4(center, 1.0f);

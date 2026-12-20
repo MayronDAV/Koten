@@ -152,7 +152,7 @@ namespace TW
                 return;
             }
 
-            Instantiate(m_Player, new Vector3(5.0f, -8.0f, 0.0f), Vector3.One, Vector3.Zero);
+            Instantiate(m_Player, new Vector3(5.0f, -8.0f, 0.001f), Vector3.One, Vector3.Zero);
 
             if (!iniPath.Exists())
             {

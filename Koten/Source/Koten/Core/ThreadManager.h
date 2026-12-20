@@ -15,9 +15,9 @@ namespace KTN
     class KTN_API ThreadManager
     {
         protected:
-            ThreadManager() = default;
-            ~ThreadManager() = default;
-            ThreadManager(const ThreadManager&) = delete;
+            ThreadManager()                                = default;
+            ~ThreadManager()                               = default;
+            ThreadManager(const ThreadManager&)            = delete;
             ThreadManager& operator=(const ThreadManager&) = delete;
 
         public:
@@ -34,11 +34,13 @@ namespace KTN
 
             void WaitForAll();
 
-            uint32_t GetNumThreads() const { return static_cast<uint32_t>(m_Threads.size()); }
-            uint32_t GetPendingJobs() const;
-            bool IsRunning() const { return m_Running; }
+            _ALWAYS_INLINE_ uint32_t GetNumThreads() const { return static_cast<uint32_t>(m_Threads.size()); }
+            _ALWAYS_INLINE_ uint32_t GetPendingJobs() const;
+            _ALWAYS_INLINE_ bool IsRunning() const { return m_Running; }
 
             void SetThreadName(uint32_t p_Index, const std::string& p_Name);
+
+            static uint32_t GetCurrentThreadIndex();
 
         private:
             void WorkerLoop(uint32_t p_ThreadIndex);

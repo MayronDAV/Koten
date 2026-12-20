@@ -66,6 +66,7 @@ namespace KTN
 
         ShaderModuleLibrary::Create();
 
+        ScriptGlue::Initialize();
         ScriptEngine::Init();
 
         if (Project::GetActive())

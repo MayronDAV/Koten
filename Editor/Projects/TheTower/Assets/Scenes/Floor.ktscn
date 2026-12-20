@@ -25,7 +25,7 @@ Entities:
           Data: [10000323661634319554, 0, 5]
         - Name: UseVersion2
           Type: Bool
-          Data: true
+          Data: false
         - Name: Wall
           Type: Object
           Data: [7658430674200247906, 0, 5]

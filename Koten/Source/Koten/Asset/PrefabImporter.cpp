@@ -218,19 +218,21 @@ namespace KTN
 
         Ref<Prefab> prefab = nullptr;
         if (FileSystem::Exists(p_Metadata.FilePath))
+        {
             prefab = Load(ctx->Scene, p_Metadata.FilePath);
+            if (!prefab) return nullptr;
+        }
         else
         {
-            prefab = CreateRef<Prefab>();
-
             auto scene = GetScene(ctx->Scene);
             if (!scene) return nullptr;
 
+            prefab       = CreateRef<Prefab>();
             prefab->Entt = scene->GetEntityByUUID(ctx->EnttUUID);
-            prefab->Handle = p_Handle;
         }
 
-        prefab->Path = p_Metadata.FilePath;
+        prefab->Handle = p_Handle;
+        prefab->Path   = p_Metadata.FilePath;
         return prefab;
     }
 
@@ -244,11 +246,12 @@ namespace KTN
             return nullptr;
         }
 
-        auto ctx = static_cast<PrefabContext*>(p_Metadata.AssetData);
+        auto ctx       = static_cast<PrefabContext*>(p_Metadata.AssetData);
+        auto prefab    = LoadBin(p_Data, ctx->Scene);
+        if (!prefab) return nullptr;
 
-        auto prefab = LoadBin(p_Data, ctx->Scene);
-        prefab->Path = p_Metadata.FilePath;
-
+        prefab->Path   = p_Metadata.FilePath;
+        prefab->Handle = p_Handle;
         return prefab;
     }
 

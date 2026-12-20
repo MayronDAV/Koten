@@ -20,6 +20,7 @@
 // std
 #include <vector>
 #include <iterator>
+#include <cmath>
 
 
 
@@ -28,13 +29,15 @@ namespace KTN
     struct ScriptGlueData
     {
         Unique<WindowService> Window;
+
+        std::unordered_map<MonoType*, std::function<bool(Entity)>> EntityHasComponentFuncs;
+
+        std::unordered_map<uint64_t, RenderCommand> CommandsCache;
     };
     static ScriptGlueData* s_ScriptGlueData = nullptr;
 
     namespace
     {
-        static std::unordered_map<MonoType*, std::function<bool(Entity)>> s_EntityHasComponentFuncs;
-
         struct SceneHandle
         {
             uint64_t Handle;
@@ -43,6 +46,13 @@ namespace KTN
 
             uint8_t UsePhysics2D;
         };
+
+        struct RenderListHandle
+        {
+            uint64_t SceneHandle;
+            uint32_t ID;
+        };
+
 
         static std::string MonoStringToString(MonoString* p_String)
         {
@@ -97,6 +107,235 @@ namespace KTN
         {
             return ScriptEngine::GetManagedInstance(p_UUID);
         }
+
+        #pragma region Renderer
+
+        static RenderList& GetCustomRenderList(RenderListHandle p_Handle)
+        {
+            static RenderList empty = {};
+            empty = {};
+
+            auto scene = SceneManager::GetScene(p_Handle.SceneHandle);
+            if (!scene)
+            {
+                KTN_CORE_ERROR("Invalid Scene Handle: {}", p_Handle.SceneHandle);
+                return empty;
+            }
+
+            auto& lists = scene->GetCustomRenderLists();
+            auto it = lists.find(p_Handle.ID);
+            if (it == lists.end())
+            {
+                KTN_CORE_ERROR("Invalid RenderList ID: {}", p_Handle.ID);
+                return empty;
+            }
+
+            return it->second.List;
+        }
+
+        static uint32_t Renderer_CreateRenderList(AssetHandle p_SceneHandle)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene)
+            {
+                KTN_CORE_ERROR("Invalid Scene Handle: {}", (uint64_t)p_SceneHandle);
+                return UINT32_MAX;
+            }
+
+            return scene->CreateCustomRenderList();
+        }
+
+        static bool Renderer_DestroyList(RenderListHandle p_RenderList)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            if (!p_RenderList.SceneHandle || !p_RenderList.ID)
+                return false;
+
+            auto scene = SceneManager::GetScene(p_RenderList.SceneHandle);
+            if (!scene)
+            {
+                KTN_CORE_ERROR("Invalid Scene Handle: {}", p_RenderList.SceneHandle);
+                return false;
+            }
+
+            scene->DestroyCustomRenderList(p_RenderList.ID);
+            return true;
+        }
+
+        static bool Renderer_SubmitObjectImpl(RenderListHandle p_RenderList, ObjectHandle p_Handle, glm::vec3* p_Position, glm::vec3* p_Scale, glm::vec3* p_Rotation, uint64_t p_WorldBodyID = INVALID_B2_ID)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            if (!s_ScriptGlueData)
+                return false;
+
+            //KTN_CORE_WARN("Calling Renderer_SubmitObject - RenderList ({}, {}), Handle({}, {}, {})",
+            //    p_RenderList.SceneHandle, p_RenderList.ID, p_Handle.ID, p_Handle.SceneHandle, p_Handle.Type);
+
+            auto scene = SceneManager::GetScene(p_RenderList.SceneHandle);
+            if (!scene)
+            {
+                KTN_CORE_ERROR("Invalid Scene Handle: {}", p_RenderList.SceneHandle);
+                return false;
+            }
+
+            auto& lists = scene->GetCustomRenderLists();
+            auto it     = lists.find(p_RenderList.ID);
+            if (it == lists.end())
+            {
+                KTN_CORE_ERROR("Invalid RenderList ID: {}", p_RenderList.ID);
+                return false;
+            }
+
+            auto& list = it->second.List;
+            auto type  = (AssetType)p_Handle.Type;
+            auto submitCommand = [&](RenderCommand p_Command)
+            {
+                if (p_WorldBodyID != INVALID_B2_ID)
+                {
+                    auto* physics = scene->GetSystemManager()->HasSystem<B2Physics>() ? scene->GetSystemManager()->GetSystem<B2Physics>() : nullptr;
+                    glm::mat4 bodyTransform(1.0f);
+                    glm::vec2 bodyShapeSize(1.0f);
+                    if (!physics || !physics->GetWorldBodyTransform(p_WorldBodyID, bodyTransform) ||
+                        !physics->GetWorldBodyShapeSize(p_WorldBodyID, bodyShapeSize))
+                    {
+                        KTN_CORE_ERROR("Invalid WorldBody '{}' for render command.", p_WorldBodyID);
+                        return false;
+                    }
+
+                    p_Command.WorldBodyID = p_WorldBodyID;
+                    p_Command.BodyLocalTransform = p_Command.Transform;
+                    p_Command.BodyInitialShapeSize = bodyShapeSize;
+                    p_Command.Transform = bodyTransform * p_Command.BodyLocalTransform;
+                    p_Command.Bounds = std::monostate{};
+                }
+                list.Submit(p_Command);
+                return true;
+            };
+
+            auto cacheIt = s_ScriptGlueData->CommandsCache.find(p_Handle.ID);
+            if (cacheIt != s_ScriptGlueData->CommandsCache.end())
+            {
+                RenderCommand command = cacheIt->second;
+
+                TransformComponent transform = {};
+                transform.SetLocalTranslation(p_Position ? *p_Position : glm::vec3{ 0.0f });
+                transform.SetLocalScale(      p_Scale    ? *p_Scale    : glm::vec3{ 1.0f });
+                transform.SetLocalRotation(   p_Rotation ? *p_Rotation : glm::vec3{ 0.0f });
+                transform.SetWorldMatrix({ 1.0f });
+
+                command.ID        = INVALID_PICKING_ID;
+                command.Changed   = true;
+                command.Transform = transform.GetWorldMatrix();
+                if (auto* value = std::get_if<Math::BoundingBox>(&command.Bounds))
+                    value->Transform(command.Transform);
+
+                return submitCommand(std::move(command));
+            }
+
+            if (type == AssetType::None)
+            {
+                auto entity = scene->GetEntityByUUID(p_Handle.ID);
+                if (!entity)
+                {
+                    KTN_CORE_ERROR("Failed to submit the object. Please provide a valid game object id! ID: {}", p_Handle.ID);
+                    return false;
+                }
+
+                if (!entity.HasComponent<TransformComponent>())
+                    return false;
+
+                auto transform = entity.GetComponent<TransformComponent>();
+                transform.SetLocalTranslation(p_Position ? *p_Position : glm::vec3{ 0.0f });
+                transform.SetLocalScale(      p_Scale    ? *p_Scale    : glm::vec3{ 1.0f });
+                transform.SetLocalRotation(   p_Rotation ? *p_Rotation : glm::vec3{ 0.0f });
+                transform.SetWorldMatrix({ 1.0f });
+
+                RenderCommand command = {};
+                command.ID            = INVALID_PICKING_ID;
+                command.Transform     = transform.GetWorldMatrix();
+                command.Changed       = true;
+
+                if (Scene::ProccessEntityRenderCommand(command, entity))
+                {
+                    if (!submitCommand(command))
+                        return false;
+                    RenderCommand cachedCommand = command;
+                    cachedCommand.Transform = glm::mat4(1.0f);
+                    if (Scene::ProccessEntityRenderCommand(cachedCommand, entity))
+                        s_ScriptGlueData->CommandsCache[p_Handle.ID] = std::move(cachedCommand);
+                }
+            }
+
+            if (type == AssetType::Prefab)
+            {
+                auto assetManager = AssetManager::Get();
+                if (!assetManager || !assetManager->IsAssetHandleValid(p_Handle.ID))
+                {
+                    KTN_CORE_ERROR("Failed to submit prefab. Please provide a valid prefab handle! Handle: {}", p_Handle.ID);
+                    return false;
+                }
+
+                auto& metadata = assetManager->GetMetadata(p_Handle.ID);
+                delete static_cast<PrefabContext*>(metadata.AssetData);
+                metadata.AssetData = new PrefabContext{ 0, scene->Handle };
+
+                auto prefab = assetManager->GetAsset<Prefab>(p_Handle.ID);
+                if (!prefab || !prefab->Entt)
+                {
+                    KTN_CORE_ERROR("Failed to load prefab for render submission. Handle: {}", p_Handle.ID);
+                    return false;
+                }
+
+                auto& entt = prefab->Entt;
+                if (!entt.HasComponent<RuntimeComponent>() || !entt.HasComponent<TransformComponent>() ||
+                    !entt.GetComponent<RuntimeComponent>().Active)
+                    return false;
+
+                auto transform = entt.GetComponent<TransformComponent>();
+                transform.SetLocalTranslation(p_Position ? *p_Position : glm::vec3{ 0.0f });
+                transform.SetLocalScale(      p_Scale ? *p_Scale : glm::vec3{ 1.0f });
+                transform.SetLocalRotation(   p_Rotation ? *p_Rotation : glm::vec3{ 0.0f });
+                transform.SetWorldMatrix({ 1.0f });
+
+                RenderCommand command = {};
+                command.ID            = INVALID_PICKING_ID;
+                command.Transform     = transform.GetWorldMatrix();
+                command.Changed       = true;
+
+                if (!Scene::ProccessEntityRenderCommand(command, entt))
+                    return false;
+
+                if (!submitCommand(command))
+                    return false;
+
+                RenderCommand cachedCommand = command;
+                cachedCommand.Transform = glm::mat4(1.0f);
+                if (Scene::ProccessEntityRenderCommand(cachedCommand, entt))
+                    s_ScriptGlueData->CommandsCache[p_Handle.ID] = std::move(cachedCommand);
+
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool Renderer_SubmitObject(RenderListHandle p_RenderList, ObjectHandle p_Handle, glm::vec3* p_Position, glm::vec3* p_Scale, glm::vec3* p_Rotation)
+        {
+            return Renderer_SubmitObjectImpl(p_RenderList, p_Handle, p_Position, p_Scale, p_Rotation);
+        }
+
+        static bool Renderer_SubmitObjectWithWorldBody(RenderListHandle p_RenderList, ObjectHandle p_Handle, glm::vec3* p_Position, glm::vec3* p_Scale, glm::vec3* p_Rotation, uint64_t p_WorldBodyID)
+        {
+            if (p_WorldBodyID == INVALID_B2_ID)
+                return false;
+            return Renderer_SubmitObjectImpl(p_RenderList, p_Handle, p_Position, p_Scale, p_Rotation, p_WorldBodyID);
+        }
+
+        #pragma endregion
 
         #pragma region FileSystem
 
@@ -669,12 +908,10 @@ namespace KTN
         #pragma endregion
 
         #pragma region Object
+
         static ObjectHandle Object_Instantiate(ObjectHandle p_Handle, glm::vec3* p_Position, glm::vec3* p_Scale, glm::vec3* p_Rotation)
         {
             KTN_PROFILE_FUNCTION_LOW();
-
-            KTN_CORE_INFO("Instantiate called: ID={}, SceneHandle={}, Type={}",
-                p_Handle.ID, p_Handle.SceneHandle, p_Handle.Type);
 
             auto type = (AssetType)p_Handle.Type;
 
@@ -752,8 +989,7 @@ namespace KTN
                 auto scale = p_Scale ? *p_Scale : glm::vec3{ 1.0f };
                 auto rot   = p_Rotation ? *p_Rotation : glm::vec3{ 0.0f };
 
-                auto tcomp = entt.TryGetComponent<TransformComponent>();
-                if (tcomp)
+                if (auto tcomp = entt.TryGetComponent<TransformComponent>())
                 {
                     tcomp->SetLocalTranslation(pos);
                     tcomp->SetLocalScale(scale);
@@ -774,22 +1010,16 @@ namespace KTN
                     ScriptEngine::OnCreateEntity(entt);
                 }
 
-                auto hcomp = entt.TryGetComponent<HierarchyComponent>();
-                if (hcomp)
+                if (auto hcomp = entt.TryGetComponent<HierarchyComponent>())
                 {
-                    KTN_CORE_INFO("Parent: {}, First: {}, Prev: {}, Next: {}",
-                        (uint32_t)hcomp->Parent, (uint32_t)hcomp->First, (uint32_t)hcomp->Prev, (uint32_t)hcomp->Next)
-
                     auto& registry = entt.GetScene()->GetRegistry();
                     entt::entity child = hcomp->First;
                     while (child != entt::null && registry.valid(child))
                     {
                         auto* ch = registry.try_get<HierarchyComponent>(child);
-
-                        if (ch)
+                        if (auto* sc = registry.try_get<ScriptComponent>(child))
                         {
-                            KTN_CORE_INFO("Parent: {}, First: {}, Prev: {}, Next: {}",
-                                (uint32_t)ch->Parent, (uint32_t)ch->First, (uint32_t)ch->Prev, (uint32_t)ch->Next)
+                            ScriptEngine::OnCreateEntity({ child, scene });
                         }
                         child = ch ? ch->Next : entt::null;
                     }
@@ -800,7 +1030,7 @@ namespace KTN
 
             // Load the asset
             auto& metadata = AssetManager::Get()->GetMetadata(p_Handle.ID);
-            auto asset = AssetManager::Get()->LoadAsset<Asset>(p_Handle.ID, metadata);
+            auto asset     = AssetManager::Get()->LoadAsset<Asset>(p_Handle.ID, metadata);
 
             return p_Handle;
         }
@@ -884,8 +1114,10 @@ namespace KTN
             }
 
             MonoType* managedType = mono_reflection_type_get_type(p_ComponentType);
-            KTN_CORE_VERIFY(s_EntityHasComponentFuncs.find(managedType) != s_EntityHasComponentFuncs.end());
-            return s_EntityHasComponentFuncs.at(managedType)(entity);
+            if (s_ScriptGlueData->EntityHasComponentFuncs.find(managedType) != s_ScriptGlueData->EntityHasComponentFuncs.end())
+                return s_ScriptGlueData->EntityHasComponentFuncs.at(managedType)(entity);
+
+            return false;
         }
 
         static ObjectHandle GameObject_FindWithTag(MonoString* p_Tag)
@@ -1615,12 +1847,209 @@ namespace KTN
 
         #pragma region Box2D
 
+        static uint64_t B2_CreateStaticBox(uint64_t p_SceneHandle, glm::vec2* p_Position, glm::vec2* p_Size, float p_RotationRadians, bool p_IsTrigger)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            if (!p_Position || !p_Size || !std::isfinite(p_Position->x) || !std::isfinite(p_Position->y) ||
+                !std::isfinite(p_Size->x) || !std::isfinite(p_Size->y) || !std::isfinite(p_RotationRadians) ||
+                p_Size->x <= 0.0f || p_Size->y <= 0.0f)
+            {
+                KTN_CORE_ERROR("Static box position, rotation, and size must be finite, and size must be greater than zero.");
+                return INVALID_B2_ID;
+            }
+
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+            {
+                KTN_CORE_ERROR("Cannot create a static body: the scene has no B2Physics system.");
+                return INVALID_B2_ID;
+            }
+
+            auto* physics = scene->GetSystemManager()->GetSystem<B2Physics>();
+            Math::Transform transform({ p_Position->x, p_Position->y, 0.0f }, { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, p_RotationRadians });
+
+            WorldBody2D body = {};
+            body.Material     = PhysicsMaterial2D::GetDefault();
+            body.Shape        = Math::BoundingBox({ -p_Size->x * 0.5f, -p_Size->y * 0.5f, 0.0f }, { p_Size->x * 0.5f,  p_Size->y * 0.5f, 0.0f });
+            body.IsTrigger    = p_IsTrigger;
+
+            return physics->CreateWorldBody(transform, body);
+        }
+
+        static uint64_t B2_CreateStaticCircle(uint64_t p_SceneHandle, glm::vec2* p_Position, float p_Radius, bool p_IsTrigger)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            if (!p_Position || !std::isfinite(p_Position->x) || !std::isfinite(p_Position->y) ||
+                !std::isfinite(p_Radius) || p_Radius <= 0.0f)
+            {
+                KTN_CORE_ERROR("Static circle position and radius must be finite, and radius must be greater than zero.");
+                return INVALID_B2_ID;
+            }
+
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+            {
+                KTN_CORE_ERROR("Cannot create a static body: the scene has no B2Physics system.");
+                return INVALID_B2_ID;
+            }
+
+            auto* physics    = scene->GetSystemManager()->GetSystem<B2Physics>();
+            Math::Transform transform({ p_Position->x, p_Position->y, 0.0f });
+
+            WorldBody2D body = {};
+            body.Material     = PhysicsMaterial2D::GetDefault();
+            body.Shape        = Math::BoundingSphere({ 0.0f, 0.0f, 0.0f }, p_Radius);
+            body.IsTrigger    = p_IsTrigger;
+
+            return physics->CreateWorldBody(transform, body);
+        }
+
+        static uint64_t B2_CreateRigidbodyBox(uint64_t p_SceneHandle, glm::vec2* p_Position, glm::vec2* p_Size, float p_RotationRadians, float p_Mass, float p_GravityScale, bool p_FixedRotation, bool p_IsTrigger)
+        {
+            if (!p_Position || !p_Size || !std::isfinite(p_Position->x) || !std::isfinite(p_Position->y) ||
+                !std::isfinite(p_Size->x) || !std::isfinite(p_Size->y) || !std::isfinite(p_RotationRadians) ||
+                !std::isfinite(p_Mass) || !std::isfinite(p_GravityScale) || p_Size->x <= 0.0f || p_Size->y <= 0.0f || p_Mass <= 0.0f)
+            {
+                KTN_CORE_ERROR("Rigidbody box values must be finite, and size and mass must be greater than zero.");
+                return INVALID_B2_ID;
+            }
+
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+            {
+                KTN_CORE_ERROR("Cannot create a rigidbody: the scene has no B2Physics system.");
+                return INVALID_B2_ID;
+            }
+
+            Math::Transform transform({ p_Position->x, p_Position->y, 0.0f }, { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, p_RotationRadians });
+            WorldBody2D body = {};
+            body.BodyType = WorldBody2D::Type::Rigidbody;
+            body.Mass = p_Mass;
+            body.Material = PhysicsMaterial2D::GetDefault();
+            body.Shape = Math::BoundingBox({ -p_Size->x * 0.5f, -p_Size->y * 0.5f, 0.0f }, { p_Size->x * 0.5f, p_Size->y * 0.5f, 0.0f });
+            body.IsTrigger = p_IsTrigger;
+            body.Rigidbody.GravityScale = p_GravityScale;
+            body.Rigidbody.FixedRotation = p_FixedRotation;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->CreateWorldBody(transform, body);
+        }
+
+        static uint64_t B2_CreateRigidbodyCircle(uint64_t p_SceneHandle, glm::vec2* p_Position, float p_Radius, float p_Mass, float p_GravityScale, bool p_FixedRotation, bool p_IsTrigger)
+        {
+            if (!p_Position || !std::isfinite(p_Position->x) || !std::isfinite(p_Position->y) ||
+                !std::isfinite(p_Radius) || !std::isfinite(p_Mass) || !std::isfinite(p_GravityScale) || p_Radius <= 0.0f || p_Mass <= 0.0f)
+            {
+                KTN_CORE_ERROR("Rigidbody circle values must be finite, and radius and mass must be greater than zero.");
+                return INVALID_B2_ID;
+            }
+
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+            {
+                KTN_CORE_ERROR("Cannot create a rigidbody: the scene has no B2Physics system.");
+                return INVALID_B2_ID;
+            }
+
+            Math::Transform transform({ p_Position->x, p_Position->y, 0.0f });
+            WorldBody2D body = {};
+            body.BodyType = WorldBody2D::Type::Rigidbody;
+            body.Mass = p_Mass;
+            body.Material = PhysicsMaterial2D::GetDefault();
+            body.Shape = Math::BoundingSphere({ 0.0f, 0.0f, 0.0f }, p_Radius);
+            body.IsTrigger = p_IsTrigger;
+            body.Rigidbody.GravityScale = p_GravityScale;
+            body.Rigidbody.FixedRotation = p_FixedRotation;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->CreateWorldBody(transform, body);
+        }
+
+        static bool B2_GetWorldBodyPosition(uint64_t p_SceneHandle, uint64_t p_ID, glm::vec2* p_Position)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Position || !scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->GetWorldBodyPosition(p_ID, *p_Position);
+        }
+
+        static bool B2_SetWorldBodyPosition(uint64_t p_SceneHandle, uint64_t p_ID, glm::vec2* p_Position)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Position || !scene || !std::isfinite(p_Position->x) || !std::isfinite(p_Position->y) || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->SetWorldBodyPosition(p_ID, *p_Position);
+        }
+
+        static bool B2_GetWorldBodyRotation(uint64_t p_SceneHandle, uint64_t p_ID, float* p_Rotation)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Rotation || !scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->GetWorldBodyRotation(p_ID, *p_Rotation);
+        }
+
+        static bool B2_SetWorldBodyRotation(uint64_t p_SceneHandle, uint64_t p_ID, float p_Rotation)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !std::isfinite(p_Rotation) || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->SetWorldBodyRotation(p_ID, p_Rotation);
+        }
+
+        static bool B2_GetWorldBodyLinearVelocity(uint64_t p_SceneHandle, uint64_t p_ID, glm::vec2* p_Velocity)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Velocity || !scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->GetWorldBodyLinearVelocity(p_ID, *p_Velocity);
+        }
+
+        static bool B2_SetWorldBodyLinearVelocity(uint64_t p_SceneHandle, uint64_t p_ID, glm::vec2* p_Velocity)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Velocity || !scene || !std::isfinite(p_Velocity->x) || !std::isfinite(p_Velocity->y) || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->SetWorldBodyLinearVelocity(p_ID, *p_Velocity);
+        }
+
+        static bool B2_GetWorldBodyShapeSize(uint64_t p_SceneHandle, uint64_t p_ID, glm::vec2* p_Size)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Size || !scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->GetWorldBodyShapeSize(p_ID, *p_Size);
+        }
+
+        static bool B2_SetWorldBodyBoxSize(uint64_t p_SceneHandle, uint64_t p_ID, glm::vec2* p_Size)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!p_Size || !scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->SetWorldBodyBoxSize(p_ID, *p_Size);
+        }
+
+        static bool B2_SetWorldBodyCircleRadius(uint64_t p_SceneHandle, uint64_t p_ID, float p_Radius)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->SetWorldBodyCircleRadius(p_ID, p_Radius);
+        }
+
+        static bool B2_DestroyWorldBody(uint64_t p_SceneHandle, uint64_t p_ID)
+        {
+            auto scene = SceneManager::GetScene(p_SceneHandle);
+            if (!scene || !scene->GetSystemManager()->HasSystem<B2Physics>())
+                return false;
+            return scene->GetSystemManager()->GetSystem<B2Physics>()->DestroyWorldBody(p_ID);
+        }
+
         static void B2_GetLinearVelocity(ObjectHandle p_Obj, glm::vec2* p_OutVelocity)
         {
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1640,7 +2069,9 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
+
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1658,7 +2089,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return 0.0f;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1676,7 +2108,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1694,7 +2127,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1712,7 +2146,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1730,7 +2165,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1748,7 +2184,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             B2BodyID body = GetPhysicsBody2D(entity);
             if (body.Index == -1)
@@ -1766,7 +2203,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             auto scene = entity.GetScene();
             if (!scene->GetSystemManager()->HasSystem<B2Physics>())
@@ -1786,7 +2224,8 @@ namespace KTN
             KTN_PROFILE_FUNCTION_LOW();
 
             Entity entity = FindWithUUID(p_Obj);
-            KTN_CORE_VERIFY(entity);
+            if (!entity)
+                return;
 
             auto scene = entity.GetScene();
             if (!scene->GetSystemManager()->HasSystem<B2Physics>())
@@ -2422,6 +2861,9 @@ namespace KTN
         {
             KTN_PROFILE_FUNCTION_LOW();
 
+            if (!s_ScriptGlueData)
+                return;
+
             ([]()
             {
                 std::string_view typeName = typeid(Component).name();
@@ -2436,7 +2878,7 @@ namespace KTN
                     KTN_CORE_ERROR("Could not find component type {}", managedTypename);
                     return;
                 }
-                s_EntityHasComponentFuncs[managedType] = [](Entity p_Entity) { return p_Entity.HasComponent<Component>(); };
+                s_ScriptGlueData->EntityHasComponentFuncs[managedType] = [](Entity p_Entity) { return p_Entity.HasComponent<Component>(); };
             }(), ...);
         }
     }
@@ -2445,7 +2887,10 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION();
 
-        s_EntityHasComponentFuncs.clear();
+        if (!s_ScriptGlueData)
+            return;
+
+        s_ScriptGlueData->EntityHasComponentFuncs.clear();
         RegisterComponent<ALL_COMPONENTS>();
     }
 
@@ -2454,6 +2899,11 @@ namespace KTN
         KTN_PROFILE_FUNCTION();
 
         KTN_ADD_INTERNAL_CALL(GetScriptInstance);
+
+        KTN_ADD_INTERNAL_CALL(Renderer_CreateRenderList);
+        KTN_ADD_INTERNAL_CALL(Renderer_DestroyList);
+        KTN_ADD_INTERNAL_CALL(Renderer_SubmitObject);
+        KTN_ADD_INTERNAL_CALL(Renderer_SubmitObjectWithWorldBody);
 
         KTN_ADD_INTERNAL_CALL(FileSystem_Exists);
         KTN_ADD_INTERNAL_CALL(FileSystem_ReadFile);
@@ -2570,6 +3020,20 @@ namespace KTN
         KTN_ADD_INTERNAL_CALL(Input_GetMouseX);
         KTN_ADD_INTERNAL_CALL(Input_GetMouseY);
 
+        KTN_ADD_INTERNAL_CALL(B2_CreateStaticBox);
+        KTN_ADD_INTERNAL_CALL(B2_CreateStaticCircle);
+        KTN_ADD_INTERNAL_CALL(B2_CreateRigidbodyBox);
+        KTN_ADD_INTERNAL_CALL(B2_CreateRigidbodyCircle);
+        KTN_ADD_INTERNAL_CALL(B2_GetWorldBodyPosition);
+        KTN_ADD_INTERNAL_CALL(B2_SetWorldBodyPosition);
+        KTN_ADD_INTERNAL_CALL(B2_GetWorldBodyRotation);
+        KTN_ADD_INTERNAL_CALL(B2_SetWorldBodyRotation);
+        KTN_ADD_INTERNAL_CALL(B2_GetWorldBodyLinearVelocity);
+        KTN_ADD_INTERNAL_CALL(B2_SetWorldBodyLinearVelocity);
+        KTN_ADD_INTERNAL_CALL(B2_GetWorldBodyShapeSize);
+        KTN_ADD_INTERNAL_CALL(B2_SetWorldBodyBoxSize);
+        KTN_ADD_INTERNAL_CALL(B2_SetWorldBodyCircleRadius);
+        KTN_ADD_INTERNAL_CALL(B2_DestroyWorldBody);
         KTN_ADD_INTERNAL_CALL(B2_GetLinearVelocity);
         KTN_ADD_INTERNAL_CALL(B2_SetLinearVelocity);
         KTN_ADD_INTERNAL_CALL(B2_GetAngularVelocity);
@@ -2626,7 +3090,9 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION_LOW();
 
-        s_ScriptGlueData         = new ScriptGlueData();
+        if (!s_ScriptGlueData)
+            s_ScriptGlueData         = new ScriptGlueData();
+
         if (p_WindowService)
             s_ScriptGlueData->Window = std::move(p_WindowService);
         else
@@ -2637,8 +3103,11 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION_LOW();
 
-        delete s_ScriptGlueData;
-        s_ScriptGlueData = nullptr;
+        if (s_ScriptGlueData)
+        {
+            delete s_ScriptGlueData;
+            s_ScriptGlueData = nullptr;
+        }
     }
 
 } // namespace KTN

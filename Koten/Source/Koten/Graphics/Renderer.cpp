@@ -8,12 +8,22 @@
 #include "Koten/Asset/AssetManager.h"
 #include "Koten/Core/ShaderModuleLibrary.h"
 #include "Koten/Math/Frustum.h"
-#include "Koten/Math/BVHTree.h"
 #include "Koten/Core/JobGroup.h"
 #include "Koten/Core/ThreadManager.h"
+#include "Koten/Core/Execute.h"
+
+#include "Koten/Math/BVH/Tree.h"
+#include "Koten/Math/BVH/TreeletBuilder.h"
+#include "Koten/Math/BVH/TreeOptimizer.h"
+#include "Koten/Math/BVH/Builders/SweepSAHBuilder.h"
+
+// lib
+#include <glm/gtx/norm.hpp>
 
 // std
 #include <typeindex>
+#include <map>
+#include <chrono>
 
 
 
@@ -134,27 +144,56 @@ namespace KTN
             virtual ~IRenderPassData() = default;
         };
 
+        struct BVHUserData
+        {
+            uint64_t ID;
+            uint32_t ListIndex;
+            uint32_t CmdIndex;
+        };
+
+        struct TreeObject
+        {
+            size_t PrimID = UINT64_MAX;
+            Math::BoundingBox Bounds;
+            RenderCommand     Command;
+        };
+
+        struct CachedCullingTree
+        {
+            std::vector<std::pair<uint64_t, uint64_t>> Signature;
+            Math::BVH::Tree TopLevelTree;
+            std::vector<TreeObject> Objects;
+            uint64_t LastUsedFrame = 0;
+        };
+
+        struct ListTreeCacheEntry
+        {
+            uint64_t Revision = UINT64_MAX;
+            Ref<Math::BVH::Tree> Tree;
+            uint64_t LastUsedFrame = 0;
+        };
+
         struct RenderPass
         {
             RenderPass() = default;
             ~RenderPass() = default;
 
-            RenderPass(const RenderPass&) = delete;
-            RenderPass& operator=(const RenderPass&) = delete;
-
-            RenderPass(RenderPass&&) noexcept = default;
+            RenderPass(const RenderPass&)                = delete;
+            RenderPass& operator=(const RenderPass&)     = delete;
+            RenderPass(RenderPass&&) noexcept            = default;
             RenderPass& operator=(RenderPass&&) noexcept = default;
 
-            Ref<RenderTargets> Targets = nullptr;
-            Ref<JobGroup> SubmitGroup;
-            Ref<Math::BVHTree> Tree;
-
-            size_t TotalCommands = 0;
-            bool UseBVH          = false;
+            Ref<RenderTargets> Targets                   = nullptr;
 
             RenderPassInfo Info;
             Math::Frustum Frustum;
-            std::vector<Ref<RenderList>> Lists;
+            std::vector<const RenderList*> Lists;
+            Ref<RenderList> FilteredList;
+
+            std::vector<std::pair<uint64_t, uint64_t>> TreeSignature;
+            std::vector<Ref<Math::BVH::Tree>> Treelets;
+            Ref<JobGroup> TreeletGroup;
+            Ref<CachedCullingTree> CullingData;
 
             template<typename T, typename... Args>
             T& GetData(Args&&... p_Args)
@@ -190,20 +229,16 @@ namespace KTN
             double TimeSinceLastAccessed = 0.0f;
         };
 
-        struct TreesCacheEntry
-        {
-            Ref<JobGroup> TreeGroup;
-            Ref<Math::BVHTree> Tree;
-            double TimeSinceLastAccessed = 0.0f;
-        };
-
         struct RendererState
         {
             RendererResources Resources;
             std::unordered_map<uint64_t, TargetsCacheEntry> TargetsCache;
-            std::unordered_map<uint64_t, TreesCacheEntry> TreesCache;
+            std::unordered_map<uint64_t, ListTreeCacheEntry> ListTrees;
+            std::unordered_map<uint64_t, std::vector<Ref<CachedCullingTree>>> CullingTrees;
             inline static constexpr double CacheLifeTime = 0.1;
+            uint64_t FrameNumber = 0;
 
+            Math::BVH::Tree BVHTree;
             FrameData Frame;
         };
 
@@ -398,16 +433,6 @@ namespace KTN
             return AssetManager::Get()->GetAsset<Shader>(AssetManager::Get()->GetHandleByPath(p_Path));
         }
 
-        static uint64_t Pack(uint32_t p_First, uint32_t p_Second)
-        {
-            return (static_cast<uint64_t>(p_First) << 32) | p_Second;
-        }
-
-        static std::pair<uint32_t, uint32_t> Unpack(uint64_t p_Value)
-        {
-            return { static_cast<uint32_t>(p_Value >> 32), static_cast<uint32_t>(p_Value & 0xFFFFFFFF) };
-        }
-
         static Math::BoundingBox CalculateCommandBounds(const RenderCommand& p_Command)
         {
             KTN_PROFILE_FUNCTION_LOW();
@@ -445,6 +470,95 @@ namespace KTN
                 return Math::BoundingBox(p_Command.Transform);
 
             return box;
+        }
+
+        template<typename TBatch>
+        static void AppendBatches(BatchList<TBatch>& p_Destination, std::vector<TBatch>& p_Source)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            for (auto& sourceBatch : p_Source)
+            {
+                if (sourceBatch.Instances.empty())
+                    continue;
+
+                if (!p_Destination.Empty() && p_Destination.back().Instances.size() + sourceBatch.Instances.size() <= MAX_INSTANCES)
+                {
+                    auto& destinationBatch = p_Destination.back();
+                    destinationBatch.Instances.insert(destinationBatch.Instances.end(), sourceBatch.Instances.begin(), sourceBatch.Instances.end());
+                }
+                else
+                {
+                    p_Destination.NewBatch() = std::move(sourceBatch);
+                }
+            }
+        }
+
+        static size_t GetBuildPartitionCount(size_t p_ItemCount)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            if (p_ItemCount == 0)
+                return 0;
+            if (p_ItemCount < 1024)
+                return 1;
+
+            return std::min(p_ItemCount, std::max((size_t)1, (size_t)ThreadManager::Get().GetNumThreads()));
+        }
+
+        template<typename Fn>
+        static void ForEachBuildPartition(size_t p_ItemCount, size_t p_PartitionCount, const Fn& p_Fn)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            if (p_PartitionCount == 0)
+                return;
+
+            auto runPartition = [&](size_t p_Partition)
+            {
+                const size_t baseSize   = p_ItemCount / p_PartitionCount;
+                const size_t extraItems = p_ItemCount % p_PartitionCount;
+                const size_t begin      = p_Partition * baseSize + std::min(p_Partition, extraItems);
+                const size_t end        = begin + baseSize + (p_Partition < extraItems ? 1 : 0);
+                p_Fn(p_Partition, begin, end);
+            };
+
+            if (p_PartitionCount == 1)
+            {
+                runPartition(0);
+                return;
+            }
+
+            Execute::ForEach(0, p_PartitionCount, [&](size_t p_Begin, size_t p_End)
+            {
+                for (size_t partition = p_Begin; partition < p_End; ++partition)
+                    runPartition(partition);
+            }, 1);
+        }
+
+        static std::vector<const RenderCommand*> CollectCommandsForBuild(const std::vector<const RenderList*>& p_Lists)
+        {
+            KTN_PROFILE_FUNCTION_LOW();
+
+            size_t commandCount = 0;
+            for (const auto* list : p_Lists)
+            {
+                if (list)
+                    commandCount += list->Size();
+            }
+
+            std::vector<const RenderCommand*> commands;
+            commands.reserve(commandCount);
+
+            for (const auto* list : p_Lists)
+            {
+                if (!list)
+                    continue;
+
+                for (const auto& command : list->GetCommands())
+                    commands.push_back(&command);
+            }
+            return commands;
         }
 
 } // namespace
@@ -493,6 +607,7 @@ namespace KTN
         KTN_PROFILE_FUNCTION();
 
         RendererCommand::Begin();
+        ++s_Renderer->FrameNumber;
 
         s_Renderer->Frame.CurrentPass = nullptr;
         s_Renderer->Frame.Passes.clear();
@@ -516,13 +631,82 @@ namespace KTN
 
         for (auto& pass : s_Renderer->Frame.Passes)
         {
-            if (pass.Info.Culling.FrustumCulling || pass.Info.Culling.MaxDistance >= 0.0f)
-            {
-                pass.SubmitGroup->Wait();
+            if (!pass.Info.Culling.FrustumCulling && pass.Info.Culling.MaxDistance < 0.0f)
+                continue;
 
-                s_Culling->Filter(pass);
+            pass.TreeletGroup->Wait();
+            uint64_t signatureHash = 1469598103934665603ull;
+            for (const auto& entry : pass.TreeSignature)
+            {
+                signatureHash     ^= entry.first;
+                signatureHash     *= 1099511628211ull;
             }
 
+            auto& cacheEntries = s_Renderer->CullingTrees[signatureHash];
+            auto cached        = std::find_if(cacheEntries.begin(), cacheEntries.end(), [&](const Ref<CachedCullingTree>& p_Entry)
+            {
+                if (p_Entry->Signature.size() != pass.TreeSignature.size())
+                    return false;
+
+                for (size_t i = 0; i < pass.TreeSignature.size(); ++i)
+                {
+                    if (p_Entry->Signature[i].first != pass.TreeSignature[i].first)
+                        return false;
+                }
+                return true;
+            });
+
+            if (cached != cacheEntries.end() && (*cached)->Signature == pass.TreeSignature)
+            {
+                pass.CullingData                = *cached;
+                pass.CullingData->LastUsedFrame = s_Renderer->FrameNumber;
+            }
+            else if (!pass.Treelets.empty())
+            {
+                std::vector<Math::BVH::Tree> treelets;
+                treelets.reserve(pass.Treelets.size());
+
+                for (const auto& treelet : pass.Treelets)
+                {
+                    if (treelet && !treelet->Empty())
+                        treelets.push_back(*treelet);
+                }
+
+                if (!treelets.empty())
+                {
+                    auto data           = CreateRef<CachedCullingTree>();
+                    data->Signature     = pass.TreeSignature;
+                    data->TopLevelTree  = Math::BVH::TreeletBuilder::Build(treelets);
+                    Math::BVH::TreeOptimizer::Optimize(data->TopLevelTree);
+                    data->LastUsedFrame = s_Renderer->FrameNumber;
+
+                    size_t commandOrder = 0;
+                    for (const auto* list : pass.Lists)
+                    {
+                        for (const auto& command : list->GetCommands())
+                        {
+                            if (command.WorldBodyID == UINT64_MAX)
+                            {
+                                const size_t primID = data->Objects.size();
+                                data->Objects.push_back({ commandOrder, CalculateCommandBounds(command), command });
+                            }
+                            ++commandOrder;
+                        }
+                    }
+
+                    if (cached == cacheEntries.end())
+                        cacheEntries.push_back(data);
+                    else
+                        *cached = data;
+                    pass.CullingData = std::move(data);
+                }
+            }
+
+            s_Culling->Filter(pass);
+        }
+
+        for (auto& pass : s_Renderer->Frame.Passes)
+        {
             if (pass.Info.Clear && !pass.Targets->ClearedThisFrame)
             {
                 Clear(pass);
@@ -597,6 +781,27 @@ namespace KTN
 
         RendererCommand::End();
 
+        for (auto it = s_Renderer->ListTrees.begin(); it != s_Renderer->ListTrees.end();)
+        {
+            if (s_Renderer->FrameNumber - it->second.LastUsedFrame > 120)
+                it = s_Renderer->ListTrees.erase(it);
+            else
+                ++it;
+        }
+
+        for (auto cacheIt = s_Renderer->CullingTrees.begin(); cacheIt != s_Renderer->CullingTrees.end();)
+        {
+            auto& entries = cacheIt->second;
+            entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Ref<CachedCullingTree>& p_Entry)
+            {
+                return s_Renderer->FrameNumber - p_Entry->LastUsedFrame > 120;
+            }), entries.end());
+
+            if (entries.empty())
+                cacheIt = s_Renderer->CullingTrees.erase(cacheIt);
+            else
+                ++cacheIt;
+        }
 
         {
             static std::size_t keysToDelete[256];
@@ -620,30 +825,6 @@ namespace KTN
                 s_Renderer->TargetsCache.erase(keysToDelete[i]);
             }
         }
-
-        {
-            static std::size_t keysToDelete[256];
-            std::size_t keysToDeleteCount = 0;
-
-            for (auto&& [key, value] : s_Renderer->TreesCache)
-            {
-                if ((value.Tree && value.TreeGroup) && (Time::GetTime() - value.TimeSinceLastAccessed) > RendererState::CacheLifeTime)
-                {
-                    keysToDelete[keysToDeleteCount] = key;
-                    keysToDeleteCount++;
-                }
-
-                if (keysToDeleteCount >= 256)
-                    break;
-            }
-
-            for (std::size_t i = 0; i < keysToDeleteCount; i++)
-            {
-                s_Renderer->TreesCache[keysToDelete[i]].TreeGroup = nullptr;
-                s_Renderer->TreesCache[keysToDelete[i]].Tree      = nullptr;
-                s_Renderer->TreesCache.erase(keysToDelete[i]);
-            }
-        }
     }
 
     void Renderer::BeginPass(const RenderPassInfo& p_PassInfo)
@@ -659,28 +840,11 @@ namespace KTN
         pass.Info                     = p_PassInfo;
         pass.Frustum                  = Math::Frustum(p_PassInfo.Projection, p_PassInfo.View);
         s_Renderer->Frame.CurrentPass = &pass;
-
-        if (p_PassInfo.Culling.FrustumCulling)
-        {
-            uint64_t treeHash = p_PassInfo.RenderTarget ? (uint64_t)p_PassInfo.RenderTarget->Handle : 0ul;
-            HashCombine(treeHash, p_PassInfo.Width, p_PassInfo.Height, p_PassInfo.Samples, p_PassInfo.Culling.FrustumCulling, p_PassInfo.Culling.MaxDistance);
-
-            auto it = s_Renderer->TreesCache.find(treeHash);
-            if (it != s_Renderer->TreesCache.end())
-            {
-                pass.SubmitGroup = it->second.TreeGroup;
-                pass.Tree        = it->second.Tree;
-                it->second.TimeSinceLastAccessed = Time::GetTime();
-            }
-            else
-            {
-                auto group       = JobGroup::Create();
-                auto tree        = CreateRef<Math::BVHTree>();
-                s_Renderer->TreesCache[treeHash] = { group, tree, Time::GetTime() };
-                pass.SubmitGroup = group;
-                pass.Tree        = tree;
-            }
-        }
+        pass.TreeSignature.clear();
+        pass.Treelets.clear();
+        pass.CullingData = nullptr;
+        pass.FilteredList = nullptr;
+        pass.TreeletGroup = CreateRef<JobGroup>();
 
         auto getOrCreateTargets = [&](Ref<RenderTargets>& p_Targets)
         {
@@ -766,41 +930,80 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION();
 
-        auto* currPass = s_Renderer->Frame.CurrentPass;
+        if (p_RenderList.Empty())
+            return;
+
+        auto* currPass          = s_Renderer->Frame.CurrentPass;
         if (!currPass)
             return;
 
-        auto list = CreateRef<RenderList>(p_RenderList);
-        currPass->Lists.push_back(list);
+        currPass->Lists.push_back(&p_RenderList);
+        const uint64_t listID   = p_RenderList.GetID();
+        const uint64_t revision = p_RenderList.GetRevision();
         if (!currPass->Info.Culling.FrustumCulling && currPass->Info.Culling.MaxDistance < 0.0f)
             return;
 
-        currPass->TotalCommands += list->Size();
-        currPass->UseBVH         = currPass->TotalCommands < RENDER_BVH_THRESHOLD;
+        currPass->TreeSignature.emplace_back(listID, revision);
 
-        auto index = (uint32_t)currPass->Lists.size() - 1;
-        ThreadManager::Get().ScheduleJob(currPass->SubmitGroup, [useBVH = currPass->UseBVH, tree = currPass->Tree, list, index]()
+        auto& cachedTree         = s_Renderer->ListTrees[listID];
+        cachedTree.LastUsedFrame = s_Renderer->FrameNumber;
+        if (cachedTree.Revision != revision || !cachedTree.Tree)
         {
-            if (!tree || !list)
-                return;
-
-            for (size_t i = 0; i < list->Size(); i++)
+            struct StaticBounds
             {
-                const auto& command   = list->GetCommands()[i];
-                Math::BoundingBox box = CalculateCommandBounds(command);
-                if (!box.IsValid())
-                    continue;
+                size_t CommandIndex;
+                Math::BoundingBox Bounds;
+                glm::vec3 Center;
+            };
 
-                if (!useBVH)
+            cachedTree.Revision = revision;
+            cachedTree.Tree     = CreateRef<Math::BVH::Tree>();
+            auto staticBounds   = Execute::Reduce(0, p_RenderList.Size(), std::vector<StaticBounds>{},
+            [&](std::vector<StaticBounds>& p_Result, size_t p_Begin, size_t p_End)
+            {
+                for (size_t i = p_Begin; i < p_End; ++i)
                 {
-                    (*list)[i].Bounds = box;
-                    continue;
+                    const auto& command = p_RenderList.GetCommands()[i];
+                    if (command.WorldBodyID != UINT64_MAX)
+                        continue;
+                    auto bounds = CalculateCommandBounds(command);
+                    p_Result.push_back({ i, bounds, bounds.GetCenter() });
                 }
+            },
+            [](std::vector<StaticBounds>& p_Result, std::vector<StaticBounds>&& p_Other)
+            {
+                p_Result.insert(p_Result.end(), std::make_move_iterator(p_Other.begin()), std::make_move_iterator(p_Other.end()));
+            }, 128);
 
-                uint64_t id = Pack(index, (uint32_t)i);
-                tree->Insert(id, box);
+            std::sort(staticBounds.begin(), staticBounds.end(), [](const StaticBounds& p_Left, const StaticBounds& p_Right)
+            {
+                return p_Left.CommandIndex < p_Right.CommandIndex;
+            });
+
+            std::vector<Math::BoundingBox> boxes(staticBounds.size());
+            std::vector<glm::vec3>         centers(staticBounds.size());
+
+            Execute::ForEach(0, staticBounds.size(), [&](size_t p_Begin, size_t p_End)
+            {
+                for (size_t i = p_Begin; i < p_End; ++i)
+                {
+                    boxes[i] = staticBounds[i].Bounds;
+                    centers[i] = staticBounds[i].Center;
+                }
+            }, 128);
+
+            auto treelet = cachedTree.Tree;
+            if (!boxes.empty())
+            {
+                currPass->Treelets.push_back(treelet);
+                ThreadManager::Get().ScheduleJob(currPass->TreeletGroup, [treelet, boxes = std::move(boxes), centers = std::move(centers)]() mutable
+                {
+                    *treelet = Math::BVH::SweepSAHBuilder::BuildTree(boxes, centers, {});
+                });
             }
-        });
+        }
+        else
+            currPass->Treelets.push_back(cachedTree.Tree);
     }
 
     namespace
@@ -865,44 +1068,54 @@ namespace KTN
         {
             KTN_PROFILE_FUNCTION();
 
-            auto& spriteData    = p_Pass.GetData<SpritePassData>();
+            auto& spriteData            = p_Pass.GetData<SpritePassData>();
+            spriteData.Batches.Clear();
+            const auto whiteTexture     = s_Renderer->Resources.WhiteTexture;
+            const auto commands         = CollectCommandsForBuild(p_Pass.Lists);
+            const size_t partitionCount = GetBuildPartitionCount(commands.size());
+            std::vector<std::vector<Batch>> partitionBatches(partitionCount);
 
-            Batch& currentBatch = spriteData.Batches.NewBatch();
-            currentBatch.Reset(s_Renderer->Resources.WhiteTexture);
-
-            for (const auto& list : p_Pass.Lists)
+            ForEachBuildPartition(commands.size(), partitionCount, [&](size_t p_Partition, size_t p_Begin, size_t p_End)
             {
-                if (!list) continue;
-
-                for (const auto& renderCommand : list->GetCommands())
+                auto& batches       = partitionBatches[p_Partition];
+                Batch* currentBatch = nullptr;
+                auto newBatch = [&]() -> Batch&
                 {
-                    if (!std::holds_alternative<SpriteCommand>(renderCommand.Command)) continue;
+                    batches.emplace_back();
+                    batches.back().Reset(whiteTexture);
+                    return batches.back();
+                };
 
-                    if (currentBatch.Instances.size() >= (size_t)MAX_INSTANCES || currentBatch.TextureSlot >= MAX_TEXTURE_SLOTS)
-                    {
-                        currentBatch = spriteData.Batches.NewBatch();
-                        currentBatch.Reset(s_Renderer->Resources.WhiteTexture);
-                    }
+                for (size_t index = p_Begin; index < p_End; ++index)
+                {
+                    const auto& renderCommand = *commands[index];
+                    if (!std::holds_alternative<SpriteCommand>(renderCommand.Command))
+                        continue;
 
-                    auto& command = std::get<SpriteCommand>(renderCommand.Command);
+                    const auto& command = std::get<SpriteCommand>(renderCommand.Command);
+                    if (!currentBatch || currentBatch->Instances.size() >= (size_t)MAX_INSTANCES)
+                        currentBatch    = &newBatch();
 
-                    float textureIndex = 0.0f; // White texture
+                    float textureIndex = 0.0f;
                     if (command.Texture)
                     {
-                        for (uint32_t i = 1; i < currentBatch.TextureSlot; i++)
+                        for (uint32_t slot = 1; slot < currentBatch->TextureSlot; ++slot)
                         {
-                            if (currentBatch.Textures[i]->Handle == command.Texture->Handle)
+                            if (currentBatch->Textures[slot]->Handle == command.Texture->Handle)
                             {
-                                textureIndex = (float)i;
+                                textureIndex = (float)slot;
                                 break;
                             }
                         }
 
                         if (textureIndex == 0.0f)
                         {
-                            textureIndex = (float)currentBatch.TextureSlot;
-                            currentBatch.Textures[currentBatch.TextureSlot] = command.Texture;
-                            currentBatch.TextureSlot++;
+                            if (currentBatch->TextureSlot >= MAX_TEXTURE_SLOTS)
+                                currentBatch = &newBatch();
+
+                            textureIndex     = (float)currentBatch->TextureSlot;
+                            currentBatch->Textures[currentBatch->TextureSlot] = command.Texture;
+                            ++currentBatch->TextureSlot;
                         }
                     }
 
@@ -910,39 +1123,42 @@ namespace KTN
                     data.Transform    = renderCommand.Transform;
                     data.Color        = command.Color;
                     data.UV           = { 0.0f, 0.0f, 1.0f, 1.0f };
-                    data.Others.x     = command.Type == RenderType2D::Quad ? 0.0f : 1.0f; // Type
-                    data.Others.y     = textureIndex;                                     // Texture Index
-                    data.Others.z     = command.Thickness;                                // Thickness
-                    data.Others.w     = command.Fade;                                     // Fade
+                    data.Others.x     = command.Type == RenderType2D::Quad ? 0.0f : 1.0f;
+                    data.Others.y     = textureIndex;
+                    data.Others.z     = command.Thickness;
+                    data.Others.w     = command.Fade;
 
                     if (command.Texture)
                     {
                         if (command.UseDirectUVs)
-                            data.UV               = command.UV;
+                            data.UV                         = command.UV;
                         else
                         {
-                            auto scale            = command.Scale;
-                            auto offset           = command.Offset;
-                            auto texSize          = glm::vec2(  command.Texture->GetWidth(), command.Texture->GetHeight() );
-
-                            glm::vec2 spriteSize  = (command.Size == glm::vec2(0)) ? texSize  : command.Size;
-                            glm::vec2 tile        = { scale.x == 0 ? 1.0f : scale.x,  scale.y == 0 ? 1.0f : scale.y };
-
-                            glm::vec2 pixelOffset = command.BySize ? offset * spriteSize : offset;
-                            glm::vec2 pixelSize   = tile * spriteSize;
-
-                            glm::vec2 min         = pixelOffset / texSize;
-                            glm::vec2 max         = (pixelOffset + pixelSize) / texSize;
-
-                            data.UV               = glm::vec4(min, max);
+                            const auto texSize              = glm::vec2(command.Texture->GetWidth(), command.Texture->GetHeight());
+                            if (texSize.x > 0.0f && texSize.y > 0.0f)
+                            {
+                                const glm::vec2 spriteSize  = command.Size == glm::vec2(0) ? texSize : command.Size;
+                                const glm::vec2 tile        = { command.Scale.x == 0 ? 1.0f : command.Scale.x, command.Scale.y == 0 ? 1.0f : command.Scale.y };
+                                const glm::vec2 pixelOffset = command.BySize ? command.Offset * spriteSize : command.Offset;
+                                const glm::vec2 pixelSize   = tile * spriteSize;
+                                const glm::vec2 min         = pixelOffset / texSize;
+                                const glm::vec2 max         = (pixelOffset + pixelSize) / texSize;
+                                data.UV                     = glm::vec4(min, max);
+                            }
                         }
                     }
 
-                    currentBatch.Instances.push_back(data);
+                    currentBatch->Instances.push_back(data);
 
                     if (p_Pass.Info.Picking)
-                        currentBatch.PickingIDs.push_back(renderCommand.ID);
+                        currentBatch->PickingIDs.push_back(renderCommand.ID);
                 }
+            });
+
+            for (auto& batches : partitionBatches)
+            {
+                for (auto& batch : batches)
+                    spriteData.Batches.NewBatch() = std::move(batch);
             }
         }
 
@@ -1080,34 +1296,59 @@ namespace KTN
         {
             KTN_PROFILE_FUNCTION();
 
-            auto& lineData             = p_Pass.GetData<LinePassData>();
+            auto& lineData = p_Pass.GetData<LinePassData>();
+            lineData.PrimitiveBatches.clear();
+            lineData.NonPrimitiveBatches.Clear();
 
-            for (const auto& list : p_Pass.Lists)
+            struct PartitionBatches
             {
-                if (!list) continue;
+                std::unordered_map<float, std::vector<Batch>> Primitive;
+                std::vector<Batch> NonPrimitive;
+            };
 
-                for (const auto& renderCommand : list->GetCommands())
+            const auto commands         = CollectCommandsForBuild(p_Pass.Lists);
+            const size_t partitionCount = GetBuildPartitionCount(commands.size());
+            std::vector<PartitionBatches> partitionBatches(partitionCount);
+
+            ForEachBuildPartition(commands.size(), partitionCount, [&](size_t p_Partition, size_t p_Begin, size_t p_End)
+            {
+                auto& local = partitionBatches[p_Partition];
+                auto append = [](std::vector<Batch>& p_Batches, const InstanceData& p_Data)
                 {
-                    if (!std::holds_alternative<LineCommand>(renderCommand.Command)) continue;
+                    if (p_Batches.empty() || p_Batches.back().Instances.size() >= (size_t)MAX_INSTANCES)
+                        p_Batches.emplace_back();
 
-                    auto& command      = std::get<LineCommand>(renderCommand.Command);
-                    auto& batches      = command.Primitive ? lineData.PrimitiveBatches[command.Width] : lineData.NonPrimitiveBatches;
-                    auto& batch        = batches.GetOrCreateBatch();
+                    p_Batches.back().Instances.push_back(p_Data);
+                };
 
-                    if (batch.Instances.size() >= (size_t)MAX_INSTANCES)
-                    {
-                        batch          = batches.NewBatch();
-                    }
+                for (size_t index = p_Begin; index < p_End; ++index)
+                {
+                    const auto& renderCommand = *commands[index];
+                    if (!std::holds_alternative<LineCommand>(renderCommand.Command))
+                        continue;
 
-                    InstanceData& data = batch.Instances.emplace_back();
-                    data.Transform     = renderCommand.Transform;
-                    data.Start         = glm::vec4(command.Start, 1.0f);
-                    data.End           = glm::vec4(command.End, 1.0f);
-                    data.Color         = command.Color;
-                    data.Width         = command.Width;
+                    const auto& command = std::get<LineCommand>(renderCommand.Command);
+                    InstanceData data   = {};
+                    data.Transform      = renderCommand.Transform;
+                    data.Start          = glm::vec4(command.Start, 1.0f);
+                    data.End            = glm::vec4(command.End, 1.0f);
+                    data.Color          = command.Color;
+                    data.Width          = command.Width;
+
+                    if (command.Primitive)
+                        append(local.Primitive[command.Width], data);
+                    else
+                        append(local.NonPrimitive, data);
                 }
-            }
+            });
 
+            for (auto& partition : partitionBatches)
+            {
+                for (auto& [width, batches] : partition.Primitive)
+                    AppendBatches(lineData.PrimitiveBatches[width], batches);
+
+                AppendBatches(lineData.NonPrimitiveBatches, partition.NonPrimitive);
+            }
         }
 
         void LineRenderer::Draw(RenderPass& p_Pass)
@@ -1235,101 +1476,125 @@ namespace KTN
         {
             KTN_PROFILE_FUNCTION();
 
-            auto& textData = p_Pass.GetData<TextPassData>();
-            Batch& currentBatch = textData.Batches.NewBatch();
-            currentBatch.Reset(s_Renderer->Resources.WhiteTexture);
+            auto& textData          = p_Pass.GetData<TextPassData>();
+            textData.Batches.Clear();
 
-            for (const auto& list : p_Pass.Lists)
+            const auto whiteTexture          = s_Renderer->Resources.WhiteTexture;
+            std::atomic_bool hasInvalidFont  = false;
+            std::atomic_bool hasInvalidAtlas = false;
+            const auto commands              = CollectCommandsForBuild(p_Pass.Lists);
+            const size_t partitionCount      = GetBuildPartitionCount(commands.size());
+            std::vector<std::vector<Batch>> partitionBatches(partitionCount);
+
+            ForEachBuildPartition(commands.size(), partitionCount, [&](size_t p_Partition, size_t p_Begin, size_t p_End)
             {
-                if (!list) continue;
-
-                for (const auto& renderCommand : list->GetCommands())
+                auto& batches       = partitionBatches[p_Partition];
+                Batch* currentBatch = nullptr;
+                auto newBatch       = [&]() -> Batch&
                 {
-                    if (!std::holds_alternative<TextCommand>(renderCommand.Command)) continue;
+                    batches.emplace_back();
+                    batches.back().Reset(whiteTexture);
+                    return batches.back();
+                };
 
-                    if (currentBatch.Instances.size() >= (size_t)MAX_INSTANCES || currentBatch.TextureSlot >= MAX_TEXTURE_SLOTS)
-                    {
-                        currentBatch = textData.Batches.NewBatch();
-                        currentBatch.Reset(s_Renderer->Resources.WhiteTexture);
-                    }
+                auto ensureInstanceCapacity = [&]() -> Batch&
+                {
+                    if (!currentBatch || currentBatch->Instances.size() >= (size_t)MAX_INSTANCES)
+                        currentBatch = &newBatch();
 
-                    auto& command = std::get<TextCommand>(renderCommand.Command);
+                    return *currentBatch;
+                };
 
+                for (size_t index = p_Begin; index < p_End; ++index)
+                {
+                    const auto& renderCommand = *commands[index];
+                    if (!std::holds_alternative<TextCommand>(renderCommand.Command))
+                        continue;
+
+                    const auto& command       = std::get<TextCommand>(renderCommand.Command);
                     if (!command.Font)
                     {
-                        KTN_CORE_ERROR("Font is null!");
-                        return;
+                        hasInvalidFont.store(true, std::memory_order_relaxed);
+                        continue;
                     }
 
-                    auto utf32String          = Utils::UTF8ToUTF32(command.Text);
-                    auto positions            = command.Font->CalculatePositions(utf32String, command.LineSpacing, command.Kerning);
+                    const auto utf32String   = Utils::UTF8ToUTF32(command.Text);
+                    const auto positions     = command.Font->CalculatePositions(utf32String, command.LineSpacing, command.Kerning);
+                    const auto texture       = command.Font->GetAtlasTexture();
+                    const bool hasValidAtlas = texture && texture->GetWidth() > 0 && texture->GetHeight() > 0;
+                    
+                    if (!hasValidAtlas && !positions.empty())
+                        hasInvalidAtlas.store(true, std::memory_order_relaxed);
 
                     if (command.DrawBg && command.BgColor.a > 0.0f)
                     {
                         glm::vec2 minPos{ 0.0f }, maxPos{ 0.0f };
-                        if (auto value = std::get_if<Math::BoundingBox>(&renderCommand.Bounds))
+                        if (auto bounds = std::get_if<Math::BoundingBox>(&renderCommand.Bounds))
                         {
-                            minPos = value->GetMin();
-                            maxPos = value->GetMax();
+                            minPos      = bounds->GetMin();
+                            maxPos      = bounds->GetMax();
                         }
                         else
                         {
-                            for (size_t i = 0; i < positions.size(); i++)
+                            for (size_t i = 0; i < positions.size(); ++i)
                             {
-                                const auto& pos   = positions[i].first;
-
-                                glm::vec2 quadMin = { pos.x, pos.y };
-                                glm::vec2 quadMax = { pos.z, pos.w };
-
-                                minPos            = i == 0 ? quadMin : glm::min(minPos, quadMin);
-                                maxPos            = glm::max(maxPos, quadMax);
+                                const auto& pos = positions[i].first;
+                                const glm::vec2 quadMin{ pos.x, pos.y };
+                                const glm::vec2 quadMax{ pos.z, pos.w };
+                                minPos          = i == 0 ? quadMin : glm::min(minPos, quadMin);
+                                maxPos          = glm::max(maxPos, quadMax);
                             }
                         }
 
-                        InstanceData bgData   = {};
-                        bgData.Transform      = renderCommand.Transform;
-                        bgData.Positions      = { minPos, maxPos };
-                        bgData.Color          = command.BgColor;
-                        bgData.BgColor        = command.BgColor;
-                        bgData.UV             = { glm::vec2(0.0f), glm::vec2(1.0f) };
-                        bgData.TexIndex       = 0.0f;
-
-                        currentBatch.Instances.push_back(bgData);
+                        auto& batch         = ensureInstanceCapacity();
+                        InstanceData bgData = {};
+                        bgData.Transform    = renderCommand.Transform;
+                        bgData.Positions    = { minPos, maxPos };
+                        bgData.Color        = command.BgColor;
+                        bgData.BgColor      = command.BgColor;
+                        bgData.UV           = { glm::vec2(0.0f), glm::vec2(1.0f) };
+                        bgData.TexIndex     = 0.0f;
+                        batch.Instances.push_back(bgData);
 
                         if (p_Pass.Info.Picking)
-                            currentBatch.PickingIDs.push_back(renderCommand.ID);
+                            batch.PickingIDs.push_back(renderCommand.ID);
                     }
 
-                    auto texture       = command.Font->GetAtlasTexture();
-                    float textureIndex = 0.0f; // White texture
-                    if (texture)
+                    if (!hasValidAtlas)
+                        continue;
+
+                    for (const auto& [pos, uvs] : positions)
                     {
-                        for (uint32_t i = 1; i < currentBatch.TextureSlot; i++)
+                        auto& batch        = ensureInstanceCapacity();
+                        float textureIndex = 0.0f;
+                        for (uint32_t slot = 1; slot < batch.TextureSlot; ++slot)
                         {
-                            if (currentBatch.FontAtlasTextures[i]->Handle == texture->Handle)
+                            if (batch.FontAtlasTextures[slot]->Handle == texture->Handle)
                             {
-                                textureIndex = (float)i;
+                                textureIndex = (float)slot;
                                 break;
                             }
                         }
 
                         if (textureIndex == 0.0f)
                         {
-                            textureIndex                                             = (float)currentBatch.TextureSlot;
-                            currentBatch.FontAtlasTextures[currentBatch.TextureSlot] = texture;
-                            currentBatch.TextureSlot++;
+                            if (batch.TextureSlot >= MAX_TEXTURE_SLOTS)
+                            {
+                                currentBatch = &newBatch();
+                                textureIndex = (float)currentBatch->TextureSlot;
+                            }
+                            else
+                            {
+                                textureIndex = (float)batch.TextureSlot;
+                            }
+
+                            currentBatch->FontAtlasTextures[currentBatch->TextureSlot] = texture;
+                            ++currentBatch->TextureSlot;
                         }
-                    }
 
-                    for (const auto& [pos, uvs] : positions)
-                    {
-                        glm::vec2 texCoordMin(uvs.x, uvs.y);
-                        glm::vec2 texCoordMax(uvs.z, uvs.w);
-
-                        float texelWidth  = 1.0f / texture->GetWidth();
-                        float texelHeight = 1.0f / texture->GetHeight();
-                        texCoordMin      *= glm::vec2(texelWidth, texelHeight);
-                        texCoordMax      *= glm::vec2(texelWidth, texelHeight);
+                        const glm::vec2 texelSize(1.0f / texture->GetWidth(), 1.0f / texture->GetHeight());
+                        const glm::vec2 texCoordMin = glm::vec2(uvs.x, uvs.y) * texelSize;
+                        const glm::vec2 texCoordMax = glm::vec2(uvs.z, uvs.w) * texelSize;
 
                         InstanceData data = {};
                         data.Transform    = renderCommand.Transform;
@@ -1339,13 +1604,25 @@ namespace KTN
                         data.UV           = { texCoordMin, texCoordMax };
                         data.TexIndex     = textureIndex;
 
-                        currentBatch.Instances.push_back(data);
+                        currentBatch->Instances.push_back(data);
 
                         if (p_Pass.Info.Picking)
-                            currentBatch.PickingIDs.push_back(renderCommand.ID);
+                            currentBatch->PickingIDs.push_back(renderCommand.ID);
                     }
                 }
+            });
+
+            for (auto& batches : partitionBatches)
+            {
+                for (auto& batch : batches)
+                    textData.Batches.NewBatch() = std::move(batch);
             }
+
+            if (hasInvalidFont.load(std::memory_order_relaxed))
+                KTN_CORE_ERROR("Text render command has no font asset.");
+
+            if (hasInvalidAtlas.load(std::memory_order_relaxed))
+                KTN_CORE_ERROR("Text font has no valid atlas texture; glyphs were skipped.");
         }
 
         void TextRenderer::Draw(RenderPass& p_Pass)
@@ -1458,110 +1735,116 @@ namespace KTN
             if (!info.Culling.FrustumCulling && info.Culling.MaxDistance < 0.0f)
                 return;
 
-            if (!p_Pass.UseBVH)
+            const glm::vec3 cameraPosition = glm::inverse(info.View)[3];
+            const float maxDistanceSquared = info.Culling.MaxDistance * info.Culling.MaxDistance;
+            auto isWithinDistance = [&](const Math::BoundingBox& p_Bounds)
             {
-                auto listGroup                 = JobGroup::Create();
-                auto lists                     = p_Pass.Lists;
-                const glm::vec3 cameraPosition = glm::inverse(info.View)[3];
-                const bool useFrustum          = info.Culling.FrustumCulling;
-                const bool useDistance         = info.Culling.MaxDistance >= 0.0f;
-                const float maxDistanceSquared = info.Culling.MaxDistance * info.Culling.MaxDistance;
+                if (info.Culling.MaxDistance < 0.0f)
+                    return true;
+                const glm::vec3 closestPoint = glm::clamp(cameraPosition, p_Bounds.GetMin(), p_Bounds.GetMax());
+                return glm::length2(closestPoint - cameraPosition) <= maxDistanceSquared;
+            };
 
-                for (size_t i = 0; i < p_Pass.Lists.size(); i++)
+            std::vector<std::pair<size_t, RenderCommand>> orderedCommands;
+            if (p_Pass.CullingData && !p_Pass.CullingData->Objects.empty() && !p_Pass.CullingData->TopLevelTree.Empty())
+            {
+                const auto& cullingData  = *p_Pass.CullingData;
+                const auto& tree         = cullingData.TopLevelTree;
+                const uint32_t planeMask = info.Culling.FrustumCulling ? Math::BVH::PlaneMask_All : 0u;
+
+                const Math::BVH::FrustumQuery frustumQuery(p_Pass.Frustum.GetPlanes(), planeMask);
+                std::vector<size_t>           visiblePrimitiveIDs;
+                std::stack<Math::BVH::Index>  visibleRanges;
+
+                tree.Intersect(frustumQuery, tree.GetRoot().Idx, visibleRanges,
+                [&](size_t p_TreePrimitiveIndex)
                 {
-                    auto source      = p_Pass.Lists[i];
-                    if (!source || source->Empty())
-                        continue;
-
-                    auto destination = CreateRef<RenderList>();
-                    lists[i]         = destination;
-                    ThreadManager::Get().ScheduleJob( listGroup, [&, source, destination]()
+                    const size_t primitiveID = tree.GetPrimID(p_TreePrimitiveIndex);
+                    if (primitiveID >= cullingData.Objects.size())
                     {
-                        for (const auto& command : source->GetCommands())
-                        {
-                            Math::BoundingBox box = CalculateCommandBounds(command);
-                            if (!box.IsValid())
-                                continue;
+                        KTN_CORE_ERROR("PrimID '{}' doesn't exist!", primitiveID);
+                        return false;
+                    }
 
-                            if (useDistance)
-                            {
-                                const glm::vec3 closestPoint = glm::clamp(cameraPosition, box.GetMin(), box.GetMax());
-                                const glm::vec3 delta        = cameraPosition - closestPoint;
-                                if (glm::dot(delta, delta) > maxDistanceSquared)
-                                    continue;
-                            }
+                    const auto& object = cullingData.Objects[primitiveID];
+                    return isWithinDistance(object.Bounds) &&
+                    (!info.Culling.FrustumCulling || p_Pass.Frustum.Intersects(object.Bounds) != Intersection::Outside);
+                },
+                [&](const Math::BVH::Node& p_Left, const Math::BVH::Node& p_Right)
+                {
+                    return Math::BVH::InnerNodeIntersection{
+                        .HitLeft    = isWithinDistance(p_Left.Bounds),
+                        .HitRight   = isWithinDistance(p_Right.Bounds),
+                        .ShouldSwap = false
+                    };
+                });
 
-                            if (useFrustum)
-                            {
-                                if (p_Pass.Frustum.Intersects(box) == Intersection::Outside)
-                                    continue;
-                            }
+                while (!visibleRanges.empty())
+                {
+                    const Math::BVH::Index range = visibleRanges.top();
+                    visibleRanges.pop();
 
-                            destination->Submit(command);
-                        }
-                    });
+                    for (size_t treePrimitiveIndex = range.FirstID(); treePrimitiveIndex < range.FirstID() + range.PrimCount(); ++treePrimitiveIndex)
+                        visiblePrimitiveIDs.push_back(tree.GetPrimID(treePrimitiveIndex));
                 }
 
-                listGroup->Wait();
-                p_Pass.Lists = std::move(lists);
-                return;
+                std::sort(visiblePrimitiveIDs.begin(), visiblePrimitiveIDs.end());
+                orderedCommands.reserve(visiblePrimitiveIDs.size());
+
+                for (const size_t primitiveID : visiblePrimitiveIDs)
+                {
+                    const auto& object = cullingData.Objects[primitiveID];
+                    orderedCommands.emplace_back(object.PrimID, object.Command);
+                }
             }
 
-            std::vector<std::vector<uint32_t>> visibleCommands(p_Pass.Lists.size());
-            const glm::vec3 cameraPosition = glm::inverse(info.View)[3];
-
-            p_Pass.Tree->Query(
-            [&](const Math::BoundingBox& p_Box)
+            std::vector<std::pair<size_t, const RenderCommand*>> linkedCommands;
+            size_t commandOrder      = 0;
+            for (const auto* list : p_Pass.Lists)
             {
-                Intersection result = Intersection::Inside;
-                if (info.Culling.FrustumCulling)
+                const auto& commands = list->GetCommands();
+                for (const size_t index : list->GetWorldBodyCommandIndices())
                 {
-                    result = p_Pass.Frustum.Intersects(p_Box);
-                    if (result == Intersection::Outside)
-                        return Intersection::Outside;
+                    if (index < commands.size())
+                        linkedCommands.emplace_back(commandOrder + index, &commands[index]);
                 }
 
-                if (info.Culling.MaxDistance >= 0.0f)
+                commandOrder += list->Size();
+            }
+
+            auto visibleLinkedCommands = Execute::Reduce(0, linkedCommands.size(), std::vector<std::pair<size_t, RenderCommand>>{},
+            [&](std::vector<std::pair<size_t, RenderCommand>>& p_Result, size_t p_Begin, size_t p_End)
+            {
+                for (size_t i = p_Begin; i < p_End; ++i)
                 {
-                    const glm::vec3 closestPoint = glm::clamp(cameraPosition, p_Box.GetMin(), p_Box.GetMax());
-                    const glm::vec3 delta = cameraPosition - closestPoint;
-                    if (glm::dot(delta, delta) > info.Culling.MaxDistance * info.Culling.MaxDistance)
-                        return Intersection::Outside;
+                    const auto& [order, command]   = linkedCommands[i];
+                    const Math::BoundingBox bounds = CalculateCommandBounds(*command);
 
-                    return Intersection::Intersecting;
+                    if (isWithinDistance(bounds) && (!info.Culling.FrustumCulling || p_Pass.Frustum.Intersects(bounds) != Intersection::Outside))
+                        p_Result.emplace_back(order, *command);
                 }
-
-                return result;
             },
-            [&](Math::BVHObjectID p_ID, const Math::BoundingBox& p_Box)
+            [](std::vector<std::pair<size_t, RenderCommand>>& p_Result, std::vector<std::pair<size_t, RenderCommand>>&& p_Other)
             {
-                auto [listIndex, cmdIndex] = Unpack(p_ID);
+                p_Result.insert(p_Result.end(), std::make_move_iterator(p_Other.begin()), std::make_move_iterator(p_Other.end()));
+            }, 128);
 
-                if (listIndex >= visibleCommands.size())
-                    return false;
-
-                visibleCommands[listIndex].push_back(cmdIndex);
-                return false;
+            orderedCommands.insert(orderedCommands.end(), std::make_move_iterator(visibleLinkedCommands.begin()), std::make_move_iterator(visibleLinkedCommands.end()));
+            std::sort(orderedCommands.begin(), orderedCommands.end(), [](const auto& p_Left, const auto& p_Right)
+            {
+                return p_Left.first < p_Right.first;
             });
 
-            std::vector<Ref<RenderList>> lists(p_Pass.Lists.size());
+            std::vector<RenderCommand> visibleCommands;
+            visibleCommands.reserve(orderedCommands.size());
 
-            for (size_t i = 0; i < visibleCommands.size(); ++i)
-            {
-                if (p_Pass.Lists[i]->Empty())
-                    continue;
+            for (auto& [order, command] : orderedCommands)
+                visibleCommands.push_back(std::move(command));
 
-                auto& indices = visibleCommands[i];
-
-                std::sort(indices.begin(), indices.end());
-                lists[i] = CreateRef<RenderList>();
-
-                for (uint32_t index : indices)
-                    lists[i]->Submit((*p_Pass.Lists[i])[index]);
-            }
-
+            p_Pass.FilteredList = CreateRef<RenderList>();
+            p_Pass.FilteredList->ReplaceCommands(std::move(visibleCommands));
             p_Pass.Lists.clear();
-            p_Pass.Lists = std::move(lists);
+            p_Pass.Lists.push_back(p_Pass.FilteredList.get());
         }
 
         #pragma endregion

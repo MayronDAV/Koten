@@ -54,4 +54,3 @@ namespace KTN
     #define KTN_ERROR(...)         {}
     #define KTN_CRITICAL(...)      {}
 #endif
-

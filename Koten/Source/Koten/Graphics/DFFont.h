@@ -62,6 +62,11 @@ namespace KTN
 
             ASSET_CLASS_METHODS(Font)
 
+            _ALWAYS_INLINE_ bool operator==(const DFFont& p_Other) const
+            {
+                return m_FontPath == p_Other.m_FontPath && m_FontName == p_Other.m_FontName;
+            }
+
         private:
             void LoadFontImpl(const std::string& p_Font, const DFFontConfig& p_Config);
 

@@ -10,6 +10,7 @@
 #include "Koten/Graphics/DFFont.h"
 #include "Koten/Graphics/Material.h"
 #include "Koten/Graphics/PickingManager.h"
+#include "Koten/Core/Execute.h"
 
 #include "Koten/Systems/B2Physics.h"
 #include "Koten/Systems/AnimSystem.h"
@@ -22,7 +23,7 @@ namespace KTN
     namespace
     {
         template <typename Component, typename Dependency>
-        void AddDependency(entt::registry& p_Registry)
+        static void AddDependency(entt::registry& p_Registry)
         {
             p_Registry.template on_construct<Component>().template connect<&entt::registry::get_or_emplace<Dependency>>();
         }
@@ -334,6 +335,7 @@ namespace KTN
         entt.AddComponent<TagComponent>(p_Tag.empty() ? "Entity" : p_Tag);
         entt.AddComponent<RuntimeComponent>();
         m_EntityMap[p_UUID] = (entt::entity)entt;
+        m_EntityList.push_back(m_EntityMap[p_UUID]);
         return entt;
     }
 
@@ -341,31 +343,45 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION();
 
-        m_RenderList.Clear();
+        auto& settings           = Engine::Get().GetSettings();
+        RenderList debugDrawList = {};
+        DebugRenderer::Begin(&debugDrawList);
 
-        DebugRenderer::Begin(&m_RenderList);
-        m_Registry.view<RuntimeComponent, TransformComponent>().each(
-        [&](auto p_Entity, const RuntimeComponent& p_Runtime, const TransformComponent& p_Transform)
+        m_RenderList = Execute::Reduce(0, m_EntityList.size(), RenderList{},
+        [scene = this](RenderList& p_List, size_t p_Begin, size_t p_End)
         {
-            if (!p_Runtime.Active) return;
+            for (size_t i = p_Begin; i < p_End; i++)
+            {
+                auto entt = Entity{ scene->m_EntityList[i], scene };
+                if (!entt.IsActive())
+                    continue;
 
-            auto entt = Entity(p_Entity, this);
-            if (entt.HasComponent<UIComponent>() || entt.HasComponent<UICanvasComponent>())
-                return;
+                if (entt.HasComponent<UIComponent>() || entt.HasComponent<UICanvasComponent>() || !entt.HasComponent<TransformComponent>())
+                    continue;
 
-            auto& settings = Engine::Get().GetSettings();
-            auto shape2d   = entt.TryGetComponent<BodyShape2DComponent>();
-            if (shape2d && settings.ShowDebugPhysicsCollider)
-                DebugRenderer::DrawCollider2D(entt, { 1.0f, 0.65f, 0.0f, 1.0f });
 
-            RenderCommand command = {};
-            command.ID            = PickingManager::RegisterEntity(entt);
-            command.Transform     = p_Transform.GetWorldMatrix();
+                auto& settings = Engine::Get().GetSettings();
+                auto shape2d   = entt.TryGetComponent<BodyShape2DComponent>();
+                if (shape2d && settings.ShowDebugPhysicsCollider)
+                    DebugRenderer::DrawCollider2D(entt, { 1.0f, 0.65f, 0.0f, 1.0f });
 
-            if (ProccessEntityRenderCommand(command, entt))
-                m_RenderList.Submit(command);
-        });
+                RenderCommand command  = {};
+                command.ID             = PickingManager::RegisterEntity(entt);
+                command.Transform      = entt.GetComponent<TransformComponent>().GetWorldMatrix();
+                command.Changed        = true;
+
+                if (ProccessEntityRenderCommand(command, entt))
+                    p_List.Submit(command);
+            }
+        },
+        [](RenderList& p_Result, RenderList&& p_Other)
+        {
+            p_Result.GetCommands().insert(p_Result.end(), p_Other.begin(), p_Other.end());
+
+        }, /*Parallel Threshold*/ 100);
+
         DebugRenderer::End();
+        m_RenderList.Append(debugDrawList);
     }
 
     void Scene::OnUpdate()
@@ -520,6 +536,7 @@ namespace KTN
         KTN_PROFILE_FUNCTION();
 
         m_SystemManager->OnStop(this);
+        m_CustomRenderLists.clear();
     }
 
     void Scene::OnRuntimeStart()
@@ -538,6 +555,7 @@ namespace KTN
         ScriptEngine::OnRuntimeStop();
 
         m_SystemManager->OnStop(this);
+        m_CustomRenderLists.clear();
     }
 
     void Scene::SetEntityTransform(Entity p_Entity, const glm::vec3& p_Pos, const glm::vec3& p_Scale, const glm::vec3& p_Rot)
@@ -562,6 +580,20 @@ namespace KTN
     void Scene::Step(int p_Frames)
     {
         m_StepFrames = p_Frames;
+    }
+
+    void Scene::DestroyCustomRenderList(uint32_t p_ID)
+    {
+        KTN_PROFILE_FUNCTION();
+
+        if (p_ID == UINT_MAX)
+            return;
+
+        auto it = m_CustomRenderLists.find(p_ID);
+        if (it == m_CustomRenderLists.end())
+            return;
+
+        m_CustomRenderLists.erase(it);
     }
 
     Entity Scene::GetEntityByUUID(UUID p_UUID)
@@ -591,6 +623,13 @@ namespace KTN
         });
 
         return entt;
+    }
+
+    uint32_t Scene::CreateCustomRenderList()
+    {
+        uint32_t id             = (uint32_t)m_CustomRenderLists.size() + 1;
+        m_CustomRenderLists[id] = {};
+        return id;
     }
 
     void Scene::RemoveSystems()
@@ -671,6 +710,60 @@ namespace KTN
             Renderer::Submit(m_RenderList);
         }
         Renderer::EndPass();
+
+        for (auto& [id, cRenderList] : m_CustomRenderLists)
+        {
+            if (!cRenderList.Enabled)
+                continue;
+
+            RenderPassInfo cInfo = info;
+            if (cRenderList.RenderTarget)
+            {
+                uint32_t w  = cRenderList.RenderTarget->GetWidth(), h = cRenderList.RenderTarget->GetHeight();
+                bool resize = false;
+                if (cRenderList.Width != 0 && w != cRenderList.Width)
+                {
+                    w      = cRenderList.Width;
+                    resize = true;
+                }
+                if (cRenderList.Height != 0 && h != cRenderList.Height)
+                {
+                    h      = cRenderList.Height;
+                    resize = true;
+                }
+
+                if (resize)
+                    cRenderList.RenderTarget->Resize(w, h);
+
+                cInfo.RenderTarget = cRenderList.RenderTarget;
+                cInfo.Width        = w;
+                cInfo.Height       = h;
+                cInfo.Culling      = cRenderList.Culling;
+            }
+            else
+            {
+                if (cRenderList.Width != 0)
+                    cInfo.Width  = cRenderList.Width;
+                if (cRenderList.Height != 0)
+                    cInfo.Height = cRenderList.Height;
+            }
+            if (auto value = std::get_if<ViewportViewData>(&cRenderList.CameraData))
+            {
+                cInfo.Projection = value->Projection;
+                cInfo.View       = value->View;
+                cInfo.ClearColor = value->ClearColor;
+            }
+
+            if (m_SystemManager->HasSystem<B2Physics>())
+                m_SystemManager->GetSystem<B2Physics>()->SyncRenderList(cRenderList.List);
+
+            Renderer::BeginPass(cInfo);
+            {
+                Renderer::Submit(cRenderList.List);
+            }
+            Renderer::EndPass();
+            cRenderList.List.SetIsChanged(false);
+        }
 
         m_SystemManager->OnViewportRender(this, p_Viewport);
     }

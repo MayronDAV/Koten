@@ -28,11 +28,14 @@ namespace Apple
             m_AnimationComponent = GetComponent<AnimationComponent>();
         }
 
-        void OnCollisionEnter(ulong p_Entity)
+        void OnCollisionEnter(ulong p_ID, bool p_IsWorldBody)
         {
-            //Console.WriteLine($"Player.OnCollisionEnter: {p_Entity}");
+            //Console.WriteLine($"Player.OnCollisionEnter: {p_ID}");
 
-            var gameObject = FindWithUUID(p_Entity);
+            if (p_IsWorldBody)
+                return;
+
+            var gameObject = FindWithUUID(p_ID);
             if (gameObject == null || !gameObject.IsValid())
             {
                 Console.WriteLine("Failed to find game object!");

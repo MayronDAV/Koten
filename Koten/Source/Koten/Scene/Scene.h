@@ -16,6 +16,21 @@
 
 namespace KTN
 {
+    struct CustomRenderList
+    {
+        bool Enabled = true;
+        // if 0, use the RenderTarget or the Viewport w/h
+        uint32_t Width  = 0, Height = 0;
+        Ref<Texture2D> RenderTarget = nullptr;
+
+        RenderCullingSettings Culling = { true, 1000.0f };
+
+        std::variant<std::monostate, ViewportViewData> CameraData = std::monostate{};
+        RenderList List = {};
+
+        std::vector<uint32_t> WorldBodies;
+    };
+
     class KTN_API Entity;
 
     template<typename T>
@@ -72,6 +87,8 @@ namespace KTN
 
             void Step(int p_Frames = 1);
 
+            void DestroyCustomRenderList(uint32_t p_ID);
+
             bool IsPaused() const { return m_IsPaused; }
             Entity GetEntityByUUID(UUID p_UUID);
             Entity GetEntityByTag(const std::string& p_Tag);
@@ -80,8 +97,12 @@ namespace KTN
             entt::registry& GetRegistry() { return m_Registry; }
             SceneConfig& GetConfig() { return m_Config; }
 
-            ASSET_CLASS_METHODS(Scene)
+            std::unordered_map<uint32_t, CustomRenderList>& GetCustomRenderLists() { return m_CustomRenderLists; }
 
+            uint32_t CreateCustomRenderList();
+            CustomRenderList& GetCustomRenderList(uint32_t p_ID) { return m_CustomRenderLists[p_ID]; }
+
+            ASSET_CLASS_METHODS(Scene)
         private:
             void RemoveSystems();
 
@@ -143,11 +164,13 @@ namespace KTN
             Unique<SystemManager> m_SystemManager = nullptr;
 
             std::unordered_map<UUID, entt::entity> m_EntityMap;
+            std::vector<entt::entity> m_EntityList;
 
             Unique<SceneGraph> m_SceneGraph       = nullptr;
 
             SceneConfig m_Config                  = {};
             RenderList m_RenderList               = {};
+            std::unordered_map<uint32_t, CustomRenderList> m_CustomRenderLists;
 
             friend class Entity;
     };
