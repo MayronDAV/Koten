@@ -206,11 +206,11 @@ namespace KTN
                         return false;
                     }
 
-                    p_Command.WorldBodyID = p_WorldBodyID;
-                    p_Command.BodyLocalTransform = p_Command.Transform;
+                    p_Command.WorldBodyID          = p_WorldBodyID;
+                    p_Command.BodyLocalTransform   = p_Command.Transform;
                     p_Command.BodyInitialShapeSize = bodyShapeSize;
-                    p_Command.Transform = bodyTransform * p_Command.BodyLocalTransform;
-                    p_Command.Bounds = std::monostate{};
+                    p_Command.Transform            = bodyTransform * p_Command.BodyLocalTransform;
+                    p_Command.Bounds               = std::monostate{};
                 }
                 list.Submit(p_Command);
                 return true;
@@ -272,21 +272,32 @@ namespace KTN
 
             if (type == AssetType::Prefab)
             {
-                auto assetManager = AssetManager::Get();
+                auto assetManager        = AssetManager::Get();
                 if (!assetManager || !assetManager->IsAssetHandleValid(p_Handle.ID))
                 {
                     KTN_CORE_ERROR("Failed to submit prefab. Please provide a valid prefab handle! Handle: {}", p_Handle.ID);
                     return false;
                 }
 
-                auto& metadata = assetManager->GetMetadata(p_Handle.ID);
-                delete static_cast<PrefabContext*>(metadata.AssetData);
-                metadata.AssetData = new PrefabContext{ 0, scene->Handle };
+                const auto& metadata     = assetManager->GetMetadata(p_Handle.ID);
+                auto sourceScene         = CreateRef<Scene>();
+                Ref<Prefab> prefab       = nullptr;
 
-                auto prefab = assetManager->GetAsset<Prefab>(p_Handle.ID);
+                if (auto project         = Project::GetActive();
+                    project && project->IsRuntime())
+                {
+                    const Buffer* buffer = assetManager->GetAssetBuffer(p_Handle.ID);
+                    if (buffer)
+                        prefab           = PrefabImporter::LoadBin(*buffer, sourceScene);
+                }
+                else
+                {
+                    prefab               = PrefabImporter::Load(sourceScene, metadata.FilePath);
+                }
+
                 if (!prefab || !prefab->Entt)
                 {
-                    KTN_CORE_ERROR("Failed to load prefab for render submission. Handle: {}", p_Handle.ID);
+                    KTN_CORE_ERROR("Failed to load prefab data for render submission. Handle: {}", p_Handle.ID);
                     return false;
                 }
 

@@ -131,7 +131,7 @@ namespace KTN::Math::BVH
                     centers[i] = builder->m_Centers[ids[i]];
                 }
 
-                if (builder->m_Config.Quality != BuildQuality::High)
+                if (builder->m_Config.BuildQuality != Quality::Highest)
                     *treelet       = BinnedSAHBuilder<8>::BuildTree(boxes, centers, builder->m_Config.SAHConfig);
                 else
                     *treelet       = SweepSAHBuilder::BuildTree(boxes, centers, builder->m_Config.SAHConfig);
@@ -215,11 +215,11 @@ namespace KTN::Math::BVH
             centers[i] = boxes[i].GetCenter();
         }
 
-        SAHBuilder::Config config = m_Config.SAHConfig;
+        SAHBuilderConfig config = m_Config.SAHConfig;
         config.MaxLeafSize        = config.MinLeafSize = 1;
 
         Tree tree;
-        if (m_Config.Quality != BuildQuality::Low)
+        if (m_Config.BuildQuality != Quality::Low)
             tree                  = SweepSAHBuilder::BuildTree(boxes, centers, config);
         else
             tree                  = BinnedSAHBuilder<8>::BuildTree(boxes, centers, config);

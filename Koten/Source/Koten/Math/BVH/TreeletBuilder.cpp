@@ -30,7 +30,7 @@ namespace KTN::Math::BVH
             centers[i]  = boxes[i].GetCenter();
         }
 
-        SAHBuilder::Config config = {};
+        SAHBuilderConfig config = {};
         config.MaxLeafSize = config.MinLeafSize = 1;
 
         Tree tree         = p_Quality == BuildQuality::Low ? BinnedSAHBuilder<8>::BuildTree(boxes, centers, config)  : SweepSAHBuilder::BuildTree(boxes, centers, config);

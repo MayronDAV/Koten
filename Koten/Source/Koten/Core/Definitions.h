@@ -374,6 +374,14 @@ namespace KTN
         Static
     };
 
+    enum class Quality : uint8_t
+    {
+        Low = 0,
+        Medium,
+        High,
+        Highest
+    };
+
     #pragma endregion
 
     #pragma region Structs

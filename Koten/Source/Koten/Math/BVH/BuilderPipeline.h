@@ -18,6 +18,15 @@
 
 namespace KTN::Math::BVH
 {
+    struct BuilderPipelineConfig
+    {
+        // The quality of the Tree produced by the builder. The higher the quality the faster the
+        // Tree is to traverse, but the slower it is to build.
+        Quality BuildQuality       = Quality::Medium;
+        bool    EnableOptimization = false;
+        size_t  ParallelThreshold  = 1024;
+    };
+
     /**
     * @brief This builder is only a wrapper around all the other builders, which selects the best builder
     * depending on the desired Tree quality and whether a multi-threaded build is desired.
@@ -25,31 +34,14 @@ namespace KTN::Math::BVH
     class KTN_API BuilderPipeline
     {
         public:
-            enum class BuildQuality : uint8_t
-            {
-                Fast = 0,
-                Balanced,
-                High,
-                Highest
-            };
-
-            struct Config
-            {
-                // The quality of the Tree produced by the builder. The higher the quality the faster the
-                // Tree is to traverse, but the slower it is to build.
-                BuildQuality Quality            = BuildQuality::Balanced;
-                bool         EnableOptimization = false;
-                size_t       ParallelThreshold  = 1024;
-            };
-
-            [[nodiscard]] _ALWAYS_INLINE_ static Tree Build(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config)
+            [[nodiscard]] _ALWAYS_INLINE_ static Tree Build(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const BuilderPipelineConfig& p_Config = BuilderPipelineConfig{})
             {
                 KTN_PROFILE_FUNCTION();
 
                 if (p_Boxes.size() < p_Config.ParallelThreshold)
                 {
                     Tree result;
-                    if (p_Config.Quality == BuildQuality::Fast)
+                    if (p_Config.BuildQuality == Quality::Low)
                         result = BinnedSAHBuilder<8>::BuildTree(p_Boxes, p_Centers, MakeSAHConfig(p_Config));
                     else
                         result = SweepSAHBuilder::BuildTree(p_Boxes, p_Centers, MakeSAHConfig(p_Config));
@@ -69,7 +61,7 @@ namespace KTN::Math::BVH
             }
 
         private:
-            _ALWAYS_INLINE_ static SAHBuilder::Config       MakeSAHConfig(const Config& p_Config)
+            _ALWAYS_INLINE_ static SAHBuilderConfig       MakeSAHConfig(const BuilderPipelineConfig& p_Config)
             {
                 return {
                     .SAH         = SplitHeuristic(/*LogClusterSize*/0, /*CostRatio*/1.0f),
@@ -78,55 +70,53 @@ namespace KTN::Math::BVH
                 };
             }
 
-            _ALWAYS_INLINE_ static TreeOptimizer::Config    MakeOptimizerConfig(const Config& p_Config)
+            _ALWAYS_INLINE_ static TreeOptimizerConfig    MakeOptimizerConfig(const BuilderPipelineConfig& p_Config)
             {
-                TreeOptimizer::Config config = {};
+                TreeOptimizerConfig config = {};
 
-                switch (p_Config.Quality)
+                switch (p_Config.BuildQuality)
                 {
-                    case BuildQuality::Fast:
+                    case Quality::Low:
                         config.MaxIterCount = 1;
                         break;
-                    case BuildQuality::Balanced:
+                    case Quality::Medium:
                         config.MaxIterCount = 3;
                         break;
-                    case BuildQuality::High:
+                    case Quality::High:
                         config.MaxIterCount = 4;
                         break;
-                    case BuildQuality::Highest:
+                    case Quality::Highest:
                         config.MaxIterCount = 8;
                         break;
                 }
                 return config;
             }
 
-            _ALWAYS_INLINE_ static  ParallelBuilder::Config MakeParallelConfig(const Config& p_Config)
+            _ALWAYS_INLINE_ static  ParallelBuilderConfig MakeParallelConfig(const BuilderPipelineConfig& p_Config)
             {
-                using PQuality                 = ParallelBuilder::BuildQuality;
-
-                ParallelBuilder::Config config = {};
-                config.SAHConfig                = MakeSAHConfig(p_Config);
-                if (p_Config.Quality == BuildQuality::Fast)
-                    config.Quality              = PQuality::Low;
-                else if (p_Config.Quality == BuildQuality::Balanced || p_Config.Quality == BuildQuality::High)
-                    config.Quality              = PQuality::Medium;
+                ParallelBuilderConfig config = {};
+                config.SAHConfig             = MakeSAHConfig(p_Config);
+                if (p_Config.BuildQuality == Quality::Low)
+                    config.BuildQuality      = Quality::Low;
+                else if (p_Config.BuildQuality == Quality::Medium|| p_Config.BuildQuality == Quality::High)
+                    config.BuildQuality      = Quality::Medium;
                 else
-                    config.Quality              = PQuality::High;
+                    config.BuildQuality      = Quality::High;
 
-                config.EnablePruning            = p_Config.Quality == BuildQuality::Fast ? false : true;
-                config.ParallelThreshold        = p_Config.ParallelThreshold;
-                switch (p_Config.Quality)
+                config.EnablePruning         = p_Config.BuildQuality == Quality::Low ? false : true;
+                config.ParallelThreshold     = p_Config.ParallelThreshold;
+                switch (p_Config.BuildQuality)
                 {
-                    case BuildQuality::Fast:
+                    case Quality::Low:
                         config.PruningAreaRatio = 0.1f;
                         break;
-                    case BuildQuality::Balanced:
+                    case Quality::Medium:
                         config.PruningAreaRatio = 0.05f;
                         break;
-                    case BuildQuality::High:
+                    case Quality::High:
                         config.PruningAreaRatio = 0.01f;
                         break;
-                    case BuildQuality::Highest:
+                    case Quality::Highest:
                         config.PruningAreaRatio = 0.005f;
                         break;
                 }

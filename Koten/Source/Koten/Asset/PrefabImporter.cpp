@@ -259,6 +259,16 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION();
 
+        return Load(GetScene(p_SceneHandle), p_Path);
+    }
+
+    Ref<Prefab> PrefabImporter::Load(const Ref<Scene>& p_Scene, const std::string& p_Path)
+    {
+        KTN_PROFILE_FUNCTION();
+
+        if (!p_Scene)
+            return nullptr;
+
         if (FileSystem::GetExtension(p_Path) != ".ktprefab")
         {
             KTN_CORE_ERROR("Failed to load file '{}'\n     Wrong extension!", p_Path);
@@ -282,17 +292,12 @@ namespace KTN
             return nullptr;
         }
 
-        Ref<Scene> scene = GetScene(p_SceneHandle);
-        if (!scene)
-            return nullptr;
-
         Ref<Prefab> prefab = CreateRef<Prefab>();
-        prefab->Path = p_Path;
-        prefab->Handle = data["AssetHandle"].as<uint64_t>();
+        prefab->Path       = p_Path;
+        prefab->Handle     = data["AssetHandle"].as<uint64_t>();
 
-        Entity root = DeserializeEntityRecursive(data["Root"], scene);
-
-        prefab->Entt = root;
+        Entity root        = DeserializeEntityRecursive(data["Root"], p_Scene);
+        prefab->Entt       = root;
         return prefab;
     }
 
@@ -377,23 +382,39 @@ namespace KTN
     {
         KTN_PROFILE_FUNCTION();
 
-        auto scene = GetScene(p_SceneHandle);
+        auto scene        = GetScene(p_SceneHandle);
         if (!scene) return nullptr;
 
         BufferReader reader(p_In);
-
-        auto prefab = CreateRef<Prefab>();
+        auto prefab       = CreateRef<Prefab>();
 
         AssetHandle prefabHandle;
         reader.ReadBytes(&prefabHandle, sizeof(prefabHandle));
-        prefab->Handle = prefabHandle;
+        prefab->Handle    = prefabHandle;
 
         ReadStream stream = {};
-        stream.Buffer = &reader;
+        stream.Buffer     = &reader;
 
-        Entity entt = DeserializeEntityRecursive(stream, scene.get());
+        Entity entt       = DeserializeEntityRecursive(stream, scene.get());
+        prefab->Entt      = entt;
+        return prefab;
+    }
 
-        prefab->Entt = entt;
+    Ref<Prefab> PrefabImporter::LoadBin(const Buffer& p_In, const Ref<Scene>& p_Scene)
+    {
+        KTN_PROFILE_FUNCTION();
+
+        if (!p_Scene)
+            return nullptr;
+
+        BufferReader reader(p_In);
+        auto prefab     = CreateRef<Prefab>();
+
+        ReadStream stream{};
+        stream.Buffer   = &reader;
+        stream.InStream = nullptr;
+        auto entt       = DeserializeEntityRecursive(stream, p_Scene.get());
+        prefab->Entt    = entt;
         return prefab;
     }
 

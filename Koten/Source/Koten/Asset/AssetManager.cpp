@@ -375,6 +375,17 @@ namespace KTN
         return p_Handle != 0 && m_LoadedAssets.find(p_Handle) != m_LoadedAssets.end();
     }
 
+    const Buffer* AssetManager::GetAssetBuffer(AssetHandle p_Handle) const
+    {
+        KTN_PROFILE_FUNCTION();
+
+        auto it = m_AssetCache.find(p_Handle);
+        if (it == m_AssetCache.end() || !it->second)
+            return nullptr;
+
+        return &it->second->GetBuffer();
+    }
+
     bool AssetManager::HasAsset(AssetType p_Type, const std::string& p_FilePath) const
     {
         KTN_PROFILE_FUNCTION();

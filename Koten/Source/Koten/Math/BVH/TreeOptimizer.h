@@ -9,16 +9,16 @@
 
 namespace KTN::Math::BVH
 {
+    struct TreeOptimizerConfig
+    {
+        float  BatchSizeRatio = 0.05f;
+        size_t MaxIterCount   = 3;
+    };
+
     class KTN_API TreeOptimizer
     {
         public:
-            struct Config
-            {
-                float  BatchSizeRatio = 0.05f;
-                size_t MaxIterCount   = 3;
-            };
-
-            _ALWAYS_INLINE_ static void Optimize(Tree& p_Tree, const Config& p_Config = {})
+            _ALWAYS_INLINE_ static void Optimize(Tree& p_Tree, const TreeOptimizerConfig& p_Config = TreeOptimizerConfig{})
             {
                 KTN_PROFILE_FUNCTION();
 
@@ -54,7 +54,7 @@ namespace KTN::Math::BVH
              void                       ReinsertNode(size_t p_From, size_t p_To);
              void                       RefitFrom(size_t p_Index);
              std::array<size_t, 5>      GetConflicts(size_t p_From, size_t p_To);
-             void                       OptimizeImpl(const Config& p_Config);
+             void                       OptimizeImpl(const TreeOptimizerConfig& p_Config);
 
         private:
             Tree& m_Tree;

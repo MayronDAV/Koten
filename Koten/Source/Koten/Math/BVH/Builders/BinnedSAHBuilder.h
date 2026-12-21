@@ -21,7 +21,7 @@ namespace KTN::Math::BVH
     class KTN_API BinnedSAHBuilder : public SAHBuilder
     {
         public:
-            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config = {})
+            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const SAHBuilderConfig& p_Config = {})
             {
                 KTN_PROFILE_FUNCTION();
 
@@ -58,7 +58,7 @@ namespace KTN::Math::BVH
             using PerAxisBins = std::array<Bins, 3>;
 
         protected:
-            _ALWAYS_INLINE_ BinnedSAHBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config)
+            _ALWAYS_INLINE_ BinnedSAHBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const SAHBuilderConfig& p_Config)
                 : SAHBuilder(p_Boxes, p_Centers, p_Config), m_PrimIDs(p_Boxes.size())
             {
                 std::iota(m_PrimIDs.begin(), m_PrimIDs.end(), 0);

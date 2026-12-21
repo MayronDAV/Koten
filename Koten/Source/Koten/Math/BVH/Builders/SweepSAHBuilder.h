@@ -14,7 +14,7 @@ namespace KTN::Math::BVH
     class KTN_API SweepSAHBuilder : public SAHBuilder
     {
         public:
-            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config = {})
+            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const SAHBuilderConfig& p_Config = {})
             {
                 KTN_PROFILE_FUNCTION();
 
@@ -29,7 +29,7 @@ namespace KTN::Math::BVH
                 size_t Axis;
             };
 
-            SweepSAHBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config);
+            SweepSAHBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const SAHBuilderConfig& p_Config);
 
             std::vector<size_t>& GetPrimIDs() override { return m_PrimIDs[0]; }
 

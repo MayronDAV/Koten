@@ -179,7 +179,7 @@ namespace KTN::Math::BVH
         };
     }
 
-    void TreeOptimizer::OptimizeImpl(const Config& p_Config)
+    void TreeOptimizer::OptimizeImpl(const TreeOptimizerConfig& p_Config)
     {
         KTN_PROFILE_FUNCTION();
 

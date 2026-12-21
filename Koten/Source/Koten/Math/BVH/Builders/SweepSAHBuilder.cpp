@@ -9,7 +9,7 @@
 
 namespace KTN::Math::BVH
 {
-    SweepSAHBuilder::SweepSAHBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config)
+    SweepSAHBuilder::SweepSAHBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const SAHBuilderConfig& p_Config)
         : SAHBuilder(p_Boxes, p_Centers, p_Config)
     {
         KTN_PROFILE_FUNCTION_LOW();

@@ -31,6 +31,7 @@ namespace KTN
             static Ref<Prefab> ImportFromMemory(AssetHandle p_Handle, const AssetMetadata& p_Metadata, const Buffer& p_Data);
 
             static Ref<Prefab> Load(AssetHandle p_SceneHandle, const std::string& p_Path);
+            static Ref<Prefab> Load(const Ref<Scene>& p_Scene, const std::string& p_Path);
 
             static void Save(const Ref<Prefab>& p_Prefab);
             static void SaveAs(Entity p_Entt, const std::string& p_Path);
@@ -39,6 +40,7 @@ namespace KTN
             static void SaveAsBin(std::ofstream& p_Out, Entity p_Entt, const std::string& p_Path);
             static Ref<Prefab> LoadBin(std::ifstream& p_In, AssetHandle p_SceneHandle);
             static Ref<Prefab> LoadBin(const Buffer& p_In, AssetHandle p_SceneHandle);
+            static Ref<Prefab> LoadBin(const Buffer& p_In, const Ref<Scene>& p_Scene);
 
             static void LoadBin(std::ifstream& p_In, Buffer& p_Buffer);
     };

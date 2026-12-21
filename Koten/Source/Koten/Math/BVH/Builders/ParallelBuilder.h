@@ -14,33 +14,26 @@
 
 namespace KTN::Math::BVH
 {
+    struct ParallelBuilderConfig
+    {
+        Quality BuildQuality     = Quality::Medium;
+        SAHBuilderConfig SAHConfig{};
+
+        bool EnablePruning       = false;
+        float PruningAreaRatio   = 0.1f;
+        size_t ParallelThreshold = 1024;
+
+        // Log of the dimension of the grid used to split the workload horizontally.
+        size_t GridDim = 4;
+    };
+
     /**
     * @brief Multi-threaded top-down builder
     **/
     class KTN_API ParallelBuilder
     {
         public:
-            enum class BuildQuality : uint8_t
-            {
-                Low = 0,
-                Medium,
-                High
-            };
-
-            struct Config
-            {
-                BuildQuality Quality         = BuildQuality::Medium;
-                SAHBuilder::Config SAHConfig{};
-
-                bool EnablePruning           = false;
-                float PruningAreaRatio       = 0.1f;
-                size_t ParallelThreshold     = 1024;
-
-                // Log of the dimension of the grid used to split the workload horizontally.
-                size_t GridDim               = 4;
-            };
-
-            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config = Config{})
+            [[nodiscard]] _ALWAYS_INLINE_ static Tree BuildTree(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const ParallelBuilderConfig& p_Config = ParallelBuilderConfig{})
             {
                 KTN_PROFILE_FUNCTION();
 
@@ -65,7 +58,7 @@ namespace KTN::Math::BVH
             }
 
         private:
-            _ALWAYS_INLINE_ ParallelBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const Config& p_Config)
+            _ALWAYS_INLINE_ ParallelBuilder(std::span<const BoundingBox> p_Boxes, std::span<const glm::vec3> p_Centers, const ParallelBuilderConfig& p_Config)
                 : m_Boxes(p_Boxes), m_Centers(p_Centers), m_Config(p_Config)
             {
                 KTN_CORE_ASSERT(p_Boxes.size() == p_Centers.size());
@@ -99,8 +92,8 @@ namespace KTN::Math::BVH
 
         private:
             std::span<const BoundingBox> m_Boxes;
-            std::span<const glm::vec3> m_Centers;
-            const Config& m_Config;
+            std::span<const glm::vec3>   m_Centers;
+            const ParallelBuilderConfig& m_Config;
 
             friend struct TreeletTask;
     };

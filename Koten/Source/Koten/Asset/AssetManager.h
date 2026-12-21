@@ -38,6 +38,7 @@ namespace KTN
 
             bool IsAssetHandleValid(AssetHandle p_Handle) const;
             bool IsAssetLoaded(AssetHandle p_Handle) const;
+            const Buffer* GetAssetBuffer(AssetHandle p_Handle) const;
             bool HasAsset(AssetType p_Type, const std::string& p_FilePath) const;
 
             template<typename T>
