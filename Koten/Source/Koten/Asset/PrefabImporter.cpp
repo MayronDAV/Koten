@@ -410,6 +410,10 @@ namespace KTN
         BufferReader reader(p_In);
         auto prefab     = CreateRef<Prefab>();
 
+        AssetHandle prefabHandle;
+        reader.ReadBytes(&prefabHandle, sizeof(prefabHandle));
+        prefab->Handle = prefabHandle;
+
         ReadStream stream{};
         stream.Buffer   = &reader;
         stream.InStream = nullptr;
